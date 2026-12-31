@@ -34,6 +34,17 @@ class CodeScanRequest(BaseModel):
     )
 
 
+class CodeFileItem(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=240)
+    code: str = Field(..., min_length=1, max_length=250_000)
+
+
+class CodeFilesScanRequest(BaseModel):
+    name: str = Field(default="Uploaded source files", min_length=1, max_length=120)
+    files: list[CodeFileItem] = Field(..., min_length=1, max_length=50)
+    authorized: bool = Field(default=False)
+
+
 class SoftwareJsonScanRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=240)
     content_base64: str = Field(..., min_length=1)
@@ -128,6 +139,7 @@ class FindingItem(BaseModel):
     evidence: str = ""
     status: str = "Open"
     confidence: str = "High"
+    assessment_status: Literal["confirmed_observation", "potential_vulnerability"] = "confirmed_observation"
     line_number: Optional[int] = None
     ai_hypothesis: Optional[dict[str, Any]] = None
 

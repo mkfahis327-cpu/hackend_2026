@@ -122,14 +122,15 @@ export function OverviewView({
         </div>
         <div className="scan-input-wrap">
           <label htmlFor="overview-target-input">
-            {mode === 'simple' ? 'WEBSITE ADDRESS TO CHECK' : 'TARGET WEBSITE URL (SSRF-VALIDATED PUBLIC SCOPE)'}
+            {mode === 'simple' ? 'WEBSITE URL TO CHECK' : 'TARGET WEBSITE URL (SSRF-VALIDATED PUBLIC SCOPE)'}
           </label>
           <input
             id="overview-target-input"
-            type="text"
+            type="url"
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             placeholder="https://example.com"
+            autoComplete="url"
             required
           />
           <div className="scan-options-row">
@@ -234,7 +235,14 @@ export function OverviewView({
                       style={{ marginTop: 0, padding: 13, background: '#09111d' }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                        <b style={{ fontSize: 13, color: '#e8f1fc' }}>{f.title}</b>
+                        <div>
+                          <b style={{ fontSize: 13, color: '#e8f1fc' }}>{f.title}</b>
+                          <div style={{ marginTop: 5 }}>
+                            <span className={`pill ${f.assessment_status === 'potential_vulnerability' ? 'warn' : 'good'}`}>
+                              {f.assessment_status === 'potential_vulnerability' ? 'Potential · unverified' : 'Observed · exploitability unverified'}
+                            </span>
+                          </div>
+                        </div>
                         <SeverityBadge value={f.severity} />
                       </div>
                       <p style={{ margin: '6px 0 10px', fontSize: 12, color: '#9ab0c7', lineHeight: 1.5 }}>

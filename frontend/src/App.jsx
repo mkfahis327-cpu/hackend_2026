@@ -125,6 +125,27 @@ export default function App() {
     }
   }
 
+  async function handleVerifyWebsiteFix() {
+    if (activeScan?.scan_type !== 'website' || !window.confirm('I confirm I am authorized to re-assess this website. Run a passive verification scan now?')) {
+      return;
+    }
+    setSelectedFinding(null);
+    setTarget(activeScan.target);
+    setActive('website');
+    setError('');
+    setBusy(true);
+    try {
+      const data = await runWebsiteScan(activeScan.target, true, includeOsint);
+      setActiveScan(data);
+      setFindings(data.findings || []);
+      await refreshHistoryAndFindings();
+    } catch (err) {
+      setError(err.message || 'Verification scan failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleLoadScan(scanId) {
     setError('');
     try {
@@ -234,7 +255,7 @@ export default function App() {
               <Menu size={19} />
             </button>
             <div className="crumb">
-              Workspace <span>/</span> <b>{SECTION_LABELS[active] || active}</b>
+              <b>{SECTION_LABELS[active] || active}</b>
             </div>
           </div>
 
@@ -306,6 +327,7 @@ export default function App() {
               onStudyThreat={handleStudyThreat}
               onExplainScan={handleExplainActiveScan}
               explaining={explaining}
+              onVerifyFix={handleVerifyWebsiteFix}
             />
           )}
 
@@ -401,6 +423,8 @@ export default function App() {
         onStatusChange={handleUpdateFindingStatus}
         onFindingUpdated={handleFindingUpdated}
         onStudyThreat={handleStudyThreat}
+        canVerifyFix={activeScan?.scan_type === 'website'}
+        onVerifyFix={handleVerifyWebsiteFix}
         activeModel={activeModel}
         ollamaUrl={ollamaUrl}
       />

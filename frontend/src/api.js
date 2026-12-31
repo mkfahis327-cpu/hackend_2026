@@ -74,6 +74,13 @@ export function runCodeScan({ targetId, name, filename, code, authorized }) {
   });
 }
 
+export function runCodeFilesScan({ name, files, authorized }) {
+  return request('/api/scans/files', {
+    method: 'POST',
+    body: JSON.stringify({ name, files, authorized }),
+  });
+}
+
 export function fetchScans(limit = 50, scanType = '') {
   const params = new URLSearchParams({ limit: String(limit) });
   if (scanType) params.set('scan_type', scanType);
@@ -82,6 +89,10 @@ export function fetchScans(limit = 50, scanType = '') {
 
 export function fetchScanDetail(scanId) {
   return request(`/api/scans/${scanId}`);
+}
+
+export function fetchScanComparison(scanId) {
+  return request(`/api/scans/${scanId}/comparison`);
 }
 
 export function deleteScan(scanId) {

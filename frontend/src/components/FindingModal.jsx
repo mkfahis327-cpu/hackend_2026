@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { analyzeSingleFinding } from '../api';
 import { SeverityBadge } from './SeverityBadge';
@@ -11,6 +11,8 @@ export function FindingModal({
   onStatusChange,
   onFindingUpdated,
   onStudyThreat,
+  canVerifyFix,
+  onVerifyFix,
   activeModel,
   ollamaUrl,
 }) {
@@ -19,7 +21,15 @@ export function FindingModal({
   const [hypothesis, setHypothesis] = useState(finding?.ai_hypothesis || null);
   const [secondOpinion, setSecondOpinion] = useState(null);
 
+  useEffect(() => {
+    setHypothesis(finding?.ai_hypothesis || null);
+    setSecondOpinion(null);
+    setErr('');
+    setBusy('');
+  }, [finding?.id]);
+
   if (!finding) return null;
+  const isPotential = finding.assessment_status === 'potential_vulnerability';
 
   async function runAi(role) {
     setErr('');
@@ -69,8 +79,15 @@ export function FindingModal({
 
         <div style={{ display: 'grid', gap: 14 }}>
           <div>
-            <div className="nav-label" style={{ paddingLeft: 0 }}>CONFIRMED OBSERVATION</div>
+            <div className="nav-label" style={{ paddingLeft: 0 }}>
+              {isPotential ? 'POTENTIAL VULNERABILITY · STATIC MATCH' : 'CONFIRMED OBSERVATION · EXPLOITABILITY NOT ESTABLISHED'}
+            </div>
             <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: '#dbe7f6' }}>{finding.detail}</p>
+            <p style={{ margin: '7px 0 0', fontSize: 11, lineHeight: 1.5, color: '#9ab0c7' }}>
+              {isPotential
+                ? 'A scanner pattern matched this code. Review the surrounding logic and runtime context before treating it as a vulnerability.'
+                : 'The scanner directly observed this configuration or response behavior. This confirms the observation, not that it is exploitable.'}
+            </p>
           </div>
 
           {finding.evidence && (
@@ -84,6 +101,23 @@ export function FindingModal({
             <div className="nav-label" style={{ paddingLeft: 0 }}>RECOMMENDED REMEDIATION</div>
             <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: '#9ee6cf' }}>{finding.fix}</p>
           </div>
+
+          {(finding.configuration_example || finding.documentation_url) && (
+            <div className="panel" style={{ background: '#09121e', marginTop: 0 }}>
+              <div className="nav-label" style={{ paddingLeft: 0 }}>GUIDED REMEDIATION</div>
+              {finding.configuration_example && (
+                <pre className="code-box" style={{ margin: '6px 0 10px' }}>{finding.configuration_example}</pre>
+              )}
+              {finding.documentation_url && (
+                <a href={finding.documentation_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
+                  <BookOpen size={13} /> Relevant documentation
+                </a>
+              )}
+              <p style={{ fontSize: 11, color: '#8496ae', margin: '9px 0 0' }}>
+                Adapt examples to your framework and verify behavior in a test environment before deployment.
+              </p>
+            </div>
+          )}
 
           <div
             style={{
@@ -123,6 +157,11 @@ export function FindingModal({
                   <BookOpen size={13} /> Study Threat &amp; Proof
                 </button>
               )}
+              {canVerifyFix && onVerifyFix && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={onVerifyFix}>
+                  <RefreshCw size={13} /> Verify fix with a new scan
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -150,16 +189,21 @@ export function FindingModal({
             <div className="panel" style={{ background: '#09121e', borderColor: '#21455d' }}>
               <div className="panel-head">
                 <div>
-                  <h3 style={{ color: '#7eeaff' }}>AI-Generated Structured Hypothesis</h3>
+                  <h3 style={{ color: '#7eeaff' }}>AI Security Translator</h3>
                   <p>
                     Model: {hypothesis.analyzed_by_model} · Confidence: {hypothesis.confidence} ·{' '}
                     JSON Validated: {hypothesis.validated_json ? 'Yes' : 'Fallback'}
                   </p>
                 </div>
               </div>
-              <p style={{ fontSize: 12.5, lineHeight: 1.55, marginTop: 0 }}>{hypothesis.summary}</p>
-              <div style={{ fontSize: 12, color: '#9ab0c7', marginBottom: 8 }}>
-                <b>Risk Hypothesis:</b> {hypothesis.risk_hypothesis}
+              <div style={{ fontSize: 12.5, lineHeight: 1.55, marginTop: 0 }}>
+                <b>What was detected?</b>
+                <p style={{ margin: '4px 0 10px' }}>{hypothesis.what_detected || hypothesis.summary}</p>
+                <b>Why does it matter?</b>
+                <p style={{ margin: '4px 0 10px' }}>{hypothesis.why_it_matters || hypothesis.risk_hypothesis}</p>
+                <b>How serious is it?</b>
+                <p style={{ margin: '4px 0 10px' }}><SeverityBadge value={hypothesis.severity || finding.severity} /></p>
+                <b>How can it be fixed?</b>
               </div>
               {Array.isArray(hypothesis.remediation_steps) && (
                 <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: '#b7cae0' }}>

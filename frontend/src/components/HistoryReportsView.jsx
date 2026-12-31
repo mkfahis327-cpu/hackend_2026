@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { reportUrl } from '../api';
+import { fetchScanComparison, reportUrl } from '../api';
 
 export function HistoryReportsView({
   mode,
@@ -25,6 +25,10 @@ export function HistoryReportsView({
   const [reportScanId, setReportScanId] = useState(activeScan?.id || null);
   const [markdown, setMarkdown] = useState('');
   const [copied, setCopied] = useState(false);
+  const [comparison, setComparison] = useState(null);
+  const [comparisonError, setComparisonError] = useState('');
+  const items = history.filter((h) => typeFilter === 'all' || h.scan_type === typeFilter);
+  const selectedMeta = history.find((h) => h.id === reportScanId) || (activeScan?.id === reportScanId ? activeScan : null);
 
   useEffect(() => {
     if (activeScan?.id) {
@@ -45,8 +49,26 @@ export function HistoryReportsView({
       .catch(() => setMarkdown(''));
   }, [reportScanId, activeScan?.ai_analysis]);
 
-  const items = history.filter((h) => typeFilter === 'all' || h.scan_type === typeFilter);
-  const selectedMeta = history.find((h) => h.id === reportScanId) || (activeScan?.id === reportScanId ? activeScan : null);
+  useEffect(() => {
+    if (!reportScanId || selectedMeta?.scan_type !== 'website') {
+      setComparison(null);
+      setComparisonError('');
+      return undefined;
+    }
+    let active = true;
+    setComparison(null);
+    setComparisonError('');
+    fetchScanComparison(reportScanId)
+      .then((data) => {
+        if (active) setComparison(data);
+      })
+      .catch((err) => {
+        if (active) setComparisonError(err.message || 'Unable to compare scans.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [reportScanId, selectedMeta?.scan_type]);
 
   function copyMarkdown() {
     if (!markdown) return;
@@ -232,6 +254,68 @@ export function HistoryReportsView({
                   <div className="intel-item"><span>MEDIUM</span><b>{selectedMeta.summary.medium || 0}</b></div>
                   <div className="intel-item"><span>LOW / INFO</span><b>{(selectedMeta.summary.low || 0) + (selectedMeta.summary.info || 0)}</b></div>
                 </div>
+              )}
+
+              {selectedMeta?.scan_type === 'website' && (
+                <section className="panel" style={{ background: '#09111d', margin: '0 0 12px', padding: 14 }}>
+                  <div className="panel-head">
+                    <div>
+                      <h3>Continuous improvement</h3>
+                      <p>
+                        {comparison?.has_baseline
+                          ? `Compared with scan #${comparison.previous_scan.id}`
+                          : 'Change tracking for this website'}
+                      </p>
+                    </div>
+                  </div>
+                  {comparisonError ? (
+                    <div className="notice">{comparisonError}</div>
+                  ) : comparison?.has_baseline ? (
+                    <>
+                      <div className="intel-grid" style={{ marginBottom: 10 }}>
+                        <div className="intel-item"><span>NEW</span><b>{comparison.newly_detected.length}</b></div>
+                        <div className="intel-item"><span>RESOLVED</span><b>{comparison.resolved.length}</b></div>
+                        <div className="intel-item"><span>REPEATED</span><b>{comparison.repeated.length}</b></div>
+                        <div className="intel-item"><span>CONFIG CHANGES</span><b>{comparison.configuration_changes.length}</b></div>
+                      </div>
+                      {[
+                        ['Newly detected vulnerabilities', comparison.newly_detected],
+                        ['Resolved vulnerabilities', comparison.resolved],
+                        ['Repeated findings', comparison.repeated],
+                      ].map(([label, entries]) => (
+                        <div key={label} style={{ marginBottom: 8 }}>
+                          <b style={{ fontSize: 11, color: '#b7cae0' }}>{label}</b>
+                          {entries.length ? (
+                            <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: 11, color: '#9ab0c7' }}>
+                              {entries.map((entry, idx) => (
+                                <li key={`${entry.rule_id}-${entry.title}-${idx}`}>
+                                  {entry.assessment_status === 'potential_vulnerability' ? 'Potential · unverified: ' : 'Observed · impact unverified: '}
+                                  {entry.title} ({entry.severity})
+                                </li>
+                              ))}
+                            </ul>
+                          ) : <p style={{ fontSize: 11, color: '#718199', margin: '4px 0' }}>None</p>}
+                        </div>
+                      ))}
+                      <div>
+                        <b style={{ fontSize: 11, color: '#b7cae0' }}>Security configuration changes</b>
+                        {comparison.configuration_changes.length ? (
+                          <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: 11, color: '#9ab0c7' }}>
+                            {comparison.configuration_changes.map((change) => (
+                              <li key={change.setting}>
+                                <span className="mono">{change.setting}</span>: {JSON.stringify(change.before)} → {JSON.stringify(change.after)}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : <p style={{ fontSize: 11, color: '#718199', margin: '4px 0' }}>No tracked configuration changes</p>}
+                      </div>
+                    </>
+                  ) : (
+                    <p style={{ fontSize: 11, color: '#8496ae', margin: 0 }}>
+                      {comparison?.reason || 'Loading comparison…'}
+                    </p>
+                  )}
+                </section>
               )}
 
               <pre className="code-box" style={{ maxHeight: '56vh' }}>

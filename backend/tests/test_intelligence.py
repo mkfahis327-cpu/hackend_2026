@@ -88,6 +88,87 @@ def test_waf_csp_hsts_cookie_and_findings_evaluation():
     assert "WEB-PRIV-01" in rules  # active mixed content
 
 
+def test_website_finding_includes_cors_disclosure_and_guided_fix():
+    response = httpx.Response(
+        200,
+        headers={
+            "access-control-allow-origin": "*",
+            "access-control-allow-credentials": "true",
+            "x-aspnet-version": "4.8",
+        },
+        request=httpx.Request("GET", "https://example.com"),
+    )
+    findings = evaluate_website_findings(
+        "https://example.com",
+        response,
+        {"security_headers": {}, "cookies": {"items": []}},
+    )
+    by_rule = {item["rule_id"]: item for item in findings}
+    assert by_rule["WEB-CORS-01"]["severity"] == "Medium"
+    assert by_rule["WEB-DISC-03"]["severity"] == "Low"
+    assert by_rule["WEB-HDR-01"]["configuration_example"].startswith("add_header")
+    assert by_rule["WEB-HDR-01"]["documentation_url"].startswith("https://")
+
+
+def test_website_scan_comparison_tracks_findings_and_configuration(isolated_client, monkeypatch):
+    calls = 0
+
+    async def fake_scan(url: str, include_external_osint: bool = False):
+        nonlocal calls
+        calls += 1
+        old = calls == 1
+        repeated = {
+            "rule_id": "WEB-HDR-01",
+            "title": "Missing Content-Security-Policy",
+            "category": "Security Headers",
+            "severity": "Medium",
+            "source": "Headers",
+            "asset": "example.com",
+            "detail": "CSP missing",
+            "fix": "Add a policy",
+            "configuration_example": "add_header CSP",
+            "documentation_url": "https://example.test/docs",
+        }
+        changed = {
+            "rule_id": "WEB-HDR-02" if old else "WEB-HDR-03",
+            "title": "Old header finding" if old else "New header finding",
+            "category": "Security Headers",
+            "severity": "Low",
+            "source": "Headers",
+            "asset": "example.com",
+            "detail": "Header changed",
+            "fix": "Configure header",
+        }
+        return {
+            "scan_type": "website",
+            "target": url,
+            "checks": {"https": True, "csp": not old},
+            "findings": [repeated, changed],
+            "intelligence": {
+                "security_headers": {"matrix": {"content-security-policy": not old}},
+                "cors_policy": {"allow_origin": None, "allow_credentials": False},
+                "cookies": {"items": []},
+            },
+        }
+
+    monkeypatch.setattr("app.main.validate_public_target", lambda url: None)
+    monkeypatch.setattr("app.main.perform_website_scan", fake_scan)
+
+    first = isolated_client.post("/api/scan", json={"url": "https://example.com", "authorized": True})
+    second = isolated_client.post("/api/scan", json={"url": "https://example.com", "authorized": True})
+    assert first.status_code == second.status_code == 200
+    assert second.json()["findings"][0]["configuration_example"] == "add_header CSP"
+
+    comparison = isolated_client.get(f"/api/scans/{second.json()['id']}/comparison")
+    assert comparison.status_code == 200
+    result = comparison.json()
+    assert result["has_baseline"] is True
+    assert [item["title"] for item in result["newly_detected"]] == ["New header finding"]
+    assert [item["title"] for item in result["resolved"]] == ["Old header finding"]
+    assert [item["title"] for item in result["repeated"]] == ["Missing Content-Security-Policy"]
+    assert any(item["setting"] == "check:csp" for item in result["configuration_changes"])
+
+
 def test_security_txt_parser():
     parsed = _parse_security_txt("Contact: mailto:sec@example.com\nExpires: 2027-01-01T00:00:00Z\n")
     assert parsed["present"] is True
@@ -157,6 +238,7 @@ def test_website_scan_persistence_findings_status_and_reports(isolated_client, m
     scan_id = body["id"]
     assert body["summary"]["medium"] == 1
     assert len(body["findings"]) == 1
+    assert body["findings"][0]["assessment_status"] == "confirmed_observation"
     finding_id = body["findings"][0]["id"]
 
     # Update finding status in SQLite
@@ -182,6 +264,8 @@ def test_website_scan_persistence_findings_status_and_reports(isolated_client, m
     md_resp = isolated_client.get(f"/api/reports/{scan_id}.md")
     assert md_resp.status_code == 200
     assert "Missing Content-Security-Policy" in md_resp.text
+    assert "Confirmed observation" in md_resp.text
+    assert "exploitability not established" in md_resp.text
 
     # Delete scan cascades to findings
     del_resp = isolated_client.delete(f"/api/scans/{scan_id}")

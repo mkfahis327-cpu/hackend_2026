@@ -29,7 +29,7 @@ def default_ollama_url() -> str:
 
 
 def default_ollama_model() -> str:
-    return os.getenv("OLLAMA_MODEL", "llama3.2:3b").strip()
+    return os.getenv("OLLAMA_MODEL", "qwen2.5-coder:3b").strip()
 
 
 def validate_loopback_url(raw_url: str, allow_lan: bool = False) -> str:
@@ -347,6 +347,15 @@ def parse_structured_ai_analysis(raw_text: str, model_id: str) -> dict[str, Any]
                 steps = [str(s) for s in steps_raw if str(s).strip()][:8] if isinstance(steps_raw, list) else []
                 return {
                     "summary": str(parsed["summary"]).strip(),
+                    "what_detected": str(
+                        parsed.get("what_detected") or parsed.get("whatDetected") or parsed["summary"]
+                    ).strip(),
+                    "why_it_matters": str(
+                        parsed.get("why_it_matters")
+                        or parsed.get("whyItMatters")
+                        or parsed.get("risk_hypothesis")
+                        or "Review the evidence and deployment context."
+                    ).strip(),
                     "severity": sev_raw if sev_raw in VALID_SEVERITIES else "Medium",
                     "risk_hypothesis": str(
                         parsed.get("risk_hypothesis") or parsed.get("riskHypothesis") or "Review evidence manually."
@@ -368,6 +377,8 @@ def parse_structured_ai_analysis(raw_text: str, model_id: str) -> dict[str, Any]
 
     return {
         "summary": cleaned[:400] or "Model returned an empty response.",
+        "what_detected": "The finding requires manual review against the captured scanner evidence.",
+        "why_it_matters": "Model output was not valid structured JSON; impact is unverified.",
         "severity": "Medium",
         "risk_hypothesis": "Model output was not valid structured JSON; treat as an unvalidated hypothesis.",
         "exploitation_path": "Manual verification required.",
@@ -403,8 +414,10 @@ async def analyze_single_finding_with_ollama(
     )
     prompt = (
         f"{role_note} Reply ONLY with JSON matching:\n"
-        '{"summary":"...","severity":"Critical|High|Medium|Low|Info","risk_hypothesis":"...","exploitation_path":"...","remediation_steps":["..."],"confidence":"High|Medium|Low"}\n\n'
+        '{"what_detected":"...","why_it_matters":"...","summary":"...","severity":"Critical|High|Medium|Low|Info","risk_hypothesis":"...","remediation_steps":["..."],"confidence":"High|Medium|Low"}\n'
+        "Use only the supplied evidence; distinguish observed facts from possible impact. Do not present a potential vulnerability as confirmed exploitability. Do not invent configuration details.\n\n"
         f"Rule: {finding.get('rule_id', '')} - {finding.get('title', '')}\n"
+        f"Classification: {finding.get('assessment_status', 'unclassified observation')}\n"
         f"Asset/Line: {finding.get('asset', '')}:{finding.get('line_number', '')}\n"
         f"Detail: {finding.get('detail', '')}\n"
         f"Evidence: {finding.get('evidence', '')}"

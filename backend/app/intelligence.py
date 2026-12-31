@@ -24,6 +24,65 @@ HSTS_PRELOAD_MIN_AGE = 31_536_000
 ANY_SCRIPT_SOURCES = {"*", "http:", "https:", "data:"}
 LEAKY_REFERRERS = {"unsafe-url", "no-referrer-when-downgrade"}
 
+REMEDIATION_GUIDANCE: dict[str, dict[str, str]] = {
+    "WEB-HDR-01": {
+        "example": "add_header Content-Security-Policy \"default-src 'self'; object-src 'none'; frame-ancestors 'self'\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP",
+    },
+    "WEB-HDR-02": {
+        "example": "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security",
+    },
+    "WEB-HDR-03": {
+        "example": "add_header X-Content-Type-Options \"nosniff\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options",
+    },
+    "WEB-HDR-04": {
+        "example": "add_header X-Frame-Options \"DENY\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options",
+    },
+    "WEB-HDR-05": {
+        "example": "add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy",
+    },
+    "WEB-HDR-06": {
+        "example": "add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy",
+    },
+    "WEB-HDR-07": {
+        "example": "add_header Cross-Origin-Opener-Policy \"same-origin\" always;",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy",
+    },
+    "WEB-CORS-01": {
+        "example": "Allow only trusted origins; avoid Access-Control-Allow-Origin: * for private or credentialed APIs.",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS",
+    },
+    "WEB-COOKIE-01": {
+        "example": "Set-Cookie: session=...; Secure; HttpOnly; SameSite=Lax",
+        "documentation": "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html",
+    },
+    "WEB-TLS-01": {
+        "example": "server { listen 80; return 301 https://$host$request_uri; }",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/Security/Transport_Layer_Security",
+    },
+    "WEB-PRIV-01": {
+        "example": "Replace http:// resource URLs with https:// URLs.",
+        "documentation": "https://developer.mozilla.org/en-US/docs/Web/Security/Mixed_content",
+    },
+    "WEB-DISC-01": {
+        "example": "server_tokens off;",
+        "documentation": "https://nginx.org/en/docs/http/ngx_http_core_module.html#server_tokens",
+    },
+    "WEB-DISC-02": {
+        "example": "Disable the X-Powered-By response header in your application or reverse-proxy configuration.",
+        "documentation": "https://expressjs.com/en/advanced/best-practice-security.html",
+    },
+    "WEB-DISC-03": {
+        "example": "Remove framework/version response headers at the application or reverse-proxy layer.",
+        "documentation": "https://cheatsheetseries.owasp.org/cheatsheets/Secure_Headers_Cheat_Sheet.html",
+    },
+}
+
 WAF_SIGNATURES: list[tuple[str, Optional[str], str]] = [
     ("server", "cloudflare", "Cloudflare"),
     ("cf-ray", None, "Cloudflare"),
@@ -782,6 +841,14 @@ async def collect_intelligence(
             "server": headers.get("server"),
         },
         "security_headers": sec_headers,
+        "cors_policy": {
+            "allow_origin": headers.get("access-control-allow-origin"),
+            "allow_credentials": headers.get("access-control-allow-credentials", "").lower() == "true",
+            "allow_methods": headers.get("access-control-allow-methods"),
+            "allow_headers": headers.get("access-control-allow-headers"),
+            "vary": headers.get("vary"),
+            "wildcard_origin": headers.get("access-control-allow-origin", "").strip() == "*",
+        },
         "firewall": waf_info,
         "cookies": cookie_audit,
         "ssl_certificate": tls_data,
@@ -863,6 +930,10 @@ def evaluate_website_findings(
                 "confidence": confidence,
             }
         )
+        guidance = REMEDIATION_GUIDANCE.get(rule_id)
+        if guidance:
+            findings[-1]["configuration_example"] = guidance["example"]
+            findings[-1]["documentation_url"] = guidance["documentation"]
 
     if response.url.scheme != "https":
         add(
@@ -972,6 +1043,43 @@ def evaluate_website_findings(
             f"The response exposes runtime metadata: {headers['x-powered-by'][:120]}",
             "Disable X-Powered-By header in application middleware.",
             evidence=f"X-Powered-By: {headers['x-powered-by'][:120]}",
+        )
+    for header_name in ("x-aspnet-version", "x-aspnetmvc-version", "x-runtime", "x-generator"):
+        if headers.get(header_name):
+            add(
+                "WEB-DISC-03",
+                f"{header_name} header reveals implementation details",
+                "Information Disclosure",
+                "Low",
+                "HTTP",
+                header_name,
+                f"The response exposes implementation metadata in {header_name}.",
+                "Remove framework and runtime version headers where practical.",
+                evidence=f"{header_name}: {headers[header_name][:120]}",
+            )
+
+    cors_origin = headers.get("access-control-allow-origin", "").strip()
+    cors_credentials = headers.get("access-control-allow-credentials", "").strip().lower() == "true"
+    if cors_origin == "*":
+        add(
+            "WEB-CORS-01",
+            "CORS allows requests from any origin",
+            "CORS Policy",
+            "Low" if not cors_credentials else "Medium",
+            "HTTP",
+            host,
+            (
+                "The response allows every origin and also advertises credentials. Browsers reject this combination, "
+                "but it usually indicates an overly broad or ineffective CORS policy."
+                if cors_credentials
+                else "The response makes its resources readable to browser scripts from any origin. This may be intentional for public, non-sensitive resources."
+            ),
+            "Use an explicit allowlist of trusted origins, especially for private or authenticated responses.",
+            evidence=(
+                f"Access-Control-Allow-Origin: {cors_origin}; "
+                f"Access-Control-Allow-Credentials: {headers.get('access-control-allow-credentials', 'absent')}"
+            ),
+            confidence="Medium",
         )
 
     for cookie in intelligence.get("cookies", {}).get("items", []):
@@ -1197,6 +1305,18 @@ async def perform_website_scan(
         intelligence = {
             "collection_error": type(exc).__name__,
             "security_headers": _analyze_security_headers(headers, urlparse(url).scheme),
+            "cookies": _parse_cookies(
+                response.headers.get_list("set-cookie"),
+                response.url.scheme == "https",
+            ),
+            "cors_policy": {
+                "allow_origin": headers.get("access-control-allow-origin"),
+                "allow_credentials": headers.get("access-control-allow-credentials", "").lower() == "true",
+                "allow_methods": headers.get("access-control-allow-methods"),
+                "allow_headers": headers.get("access-control-allow-headers"),
+                "vary": headers.get("vary"),
+                "wildcard_origin": headers.get("access-control-allow-origin", "").strip() == "*",
+            },
             "limitations": ["Some enrichment modules could not complete; base HTTP checks remain available."],
         }
 

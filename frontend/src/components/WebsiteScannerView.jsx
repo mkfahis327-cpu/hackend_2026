@@ -49,7 +49,7 @@ export function WebsiteScannerView({
           <h1>Website security scanner</h1>
           <p>
             {mode === 'simple'
-              ? 'Check your website for encryption, browser shields, safe cookies, and email spoofing protection.'
+              ? 'Check HTTPS, security headers, cookies, CORS, mixed content, and public information disclosure.'
               : 'Inspect HTTP headers, CSP directives, HSTS preload, cookies, WAF signatures, TLS certificates, DNS/DNSSEC, Email posture, privacy, and optional RDAP/CT OSINT.'}
           </p>
         </div>
@@ -76,13 +76,14 @@ export function WebsiteScannerView({
           <Globe2 size={20} />
         </div>
         <div className="scan-input-wrap">
-          <label htmlFor="website-target-input">PUBLIC TARGET URL</label>
+          <label htmlFor="website-target-input">WEBSITE URL TO ASSESS</label>
           <input
             id="website-target-input"
-            type="text"
+            type="url"
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             placeholder="https://example.com"
+            autoComplete="url"
             required
           />
           <div className="scan-options-row">
@@ -134,6 +135,30 @@ export function WebsiteScannerView({
                 ['Script Shield (CSP)', scan.checks?.csp, 'Helps block injected scripts'],
                 ['HTTPS Reminder (HSTS)', scan.checks?.hsts, 'Tells browsers never to downgrade to HTTP'],
                 ['Frame Shield', scan.checks?.x_frame, 'Stops invisible clickjacking frames'],
+                [
+                  'Cookie settings',
+                  (intel.cookies?.items || []).every((cookie) => !(cookie.missing_flags || []).length),
+                  `${intel.cookies?.count || 0} cookie(s) observed; checks Secure, HttpOnly, and SameSite`,
+                ],
+                [
+                  'CORS policy',
+                  !intel.cors_policy?.wildcard_origin,
+                  intel.cors_policy?.allow_origin
+                    ? `Access-Control-Allow-Origin: ${intel.cors_policy.allow_origin}`
+                    : 'No cross-origin allow policy observed (same-origin default)',
+                ],
+                [
+                  'Mixed content',
+                  !intel.collection_error && !(intel.mixed_content?.total > 0),
+                  intel.collection_error
+                    ? 'Mixed-content enrichment was unavailable for this scan'
+                    : `${intel.mixed_content?.total || 0} HTTP resource or form reference(s) observed`,
+                ],
+                [
+                  'Information disclosure',
+                  !findings.some((finding) => finding.category === 'Information Disclosure'),
+                  'Checks common server and framework response headers',
+                ],
               ].map(([label, ok, hint]) => (
                 <div key={label} title={hint}>
                   <span className={ok ? 'check-good' : 'check-bad'}>{ok ? '✓' : '!'}</span>
@@ -148,7 +173,7 @@ export function WebsiteScannerView({
             <div className="panel-head">
               <div>
                 <h3>What we found ({findings.length})</h3>
-                <p>Click &ldquo;Study Threat &amp; Proof&rdquo; on any item to learn about it in simple English inside the Vulnerability Lab</p>
+                <p>Open a finding for evidence, plain-language risk, safe configuration examples, documentation, and verification.</p>
               </div>
             </div>
             {findings.length === 0 ? (
@@ -161,8 +186,18 @@ export function WebsiteScannerView({
                   <div key={f.id || idx} className="panel" style={{ marginTop: 0, padding: 13, background: '#09111d' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
                       <b style={{ fontSize: 13, color: '#e9f2fc' }}>{f.title}</b>
-                      <SeverityBadge value={f.severity} />
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className={`pill ${f.assessment_status === 'potential_vulnerability' ? 'warn' : 'good'}`}>
+                          {f.assessment_status === 'potential_vulnerability' ? 'Potential · unverified' : 'Observed · exploitability unverified'}
+                        </span>
+                        <SeverityBadge value={f.severity} />
+                      </div>
                     </div>
+                    <p style={{ margin: '6px 0', fontSize: 11, color: '#8496ae' }}>
+                      {f.assessment_status === 'potential_vulnerability'
+                        ? 'A static pattern match requires manual validation before it can be treated as a vulnerability.'
+                        : 'The reported configuration was observed; exploitability is not established by this passive scan.'}
+                    </p>
                     <p style={{ margin: '6px 0 10px', fontSize: 12, color: '#9ab0c7', lineHeight: 1.55 }}>
                       <b>What to do:</b> {f.fix}
                     </p>
@@ -428,7 +463,12 @@ export function WebsiteScannerView({
                   </div>
                   <div className="finding-main">
                     <b>{f.title}</b>
-                    <small>{f.rule_id} · {f.category} · {f.asset}</small>
+                    <small>
+                      <span className={`pill ${f.assessment_status === 'potential_vulnerability' ? 'warn' : 'good'}`}>
+                        {f.assessment_status === 'potential_vulnerability' ? 'Potential · unverified' : 'Observed · exploitability unverified'}
+                      </span>
+                      {' '}{f.rule_id} · {f.category} · {f.asset}
+                    </small>
                   </div>
                   <SeverityBadge value={f.severity} />
                 </div>

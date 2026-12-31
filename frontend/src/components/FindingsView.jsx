@@ -33,6 +33,7 @@ export function FindingsView({
   const [subTab, setSubTab] = useState('register');
   const [severity, setSeverity] = useState('all');
   const [status, setStatus] = useState('all');
+  const [assessmentStatus, setAssessmentStatus] = useState('all');
   const [query, setQuery] = useState('');
 
   // CVE & CWE Intelligence state
@@ -68,13 +69,14 @@ export function FindingsView({
     return findings.filter((f) => {
       if (severity !== 'all' && String(f.severity).toLowerCase() !== severity.toLowerCase()) return false;
       if (status !== 'all' && String(f.status).toLowerCase() !== status.toLowerCase()) return false;
+      if (assessmentStatus !== 'all' && (f.assessment_status || 'confirmed_observation') !== assessmentStatus) return false;
       if (q) {
         const hay = `${f.title} ${f.asset} ${f.rule_id} ${f.category} ${f.detail}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [findings, severity, status, query]);
+  }, [findings, severity, status, assessmentStatus, query]);
 
   async function runNvdSearch(overrideQuery) {
     const term = (overrideQuery ?? cveQuery).trim();
@@ -194,12 +196,36 @@ export function FindingsView({
             </select>
           </div>
 
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+            {[
+              ['all', 'All assessments'],
+              ['confirmed_observation', `Confirmed observations (${findings.filter((f) => (f.assessment_status || 'confirmed_observation') === 'confirmed_observation').length})`],
+              ['potential_vulnerability', `Potential vulnerabilities (${findings.filter((f) => f.assessment_status === 'potential_vulnerability').length})`],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`tab-btn ${assessmentStatus === value ? 'active' : ''}`}
+                onClick={() => setAssessmentStatus(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="notice info" style={{ marginTop: 0, marginBottom: 12 }}>
+            <span>
+              Confirmed observations mean the scanner saw the reported behavior/configuration; they do not prove exploitability.
+              Potential vulnerabilities are heuristic/static matches that need manual validation.
+            </span>
+          </div>
+
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
                   <th>Severity</th>
                   <th>Finding &amp; Rule</th>
+                  <th>Assessment</th>
                   {mode === 'advanced' && <th>Source</th>}
                   <th>Asset</th>
                   <th>Learn</th>
@@ -209,7 +235,7 @@ export function FindingsView({
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={mode === 'advanced' ? 6 : 5} style={{ textAlign: 'center', padding: 28, color: '#7d8fa6' }}>
+                    <td colSpan={mode === 'advanced' ? 7 : 6} style={{ textAlign: 'center', padding: 28, color: '#7d8fa6' }}>
                       No findings match your filters. Run a Website, Software ZIP, or Code scan to record findings in SQLite.
                     </td>
                   </tr>
@@ -224,6 +250,11 @@ export function FindingsView({
                         <small className="mono" style={{ color: '#7f93ad', fontSize: 10 }}>
                           {f.rule_id} · {f.category}
                         </small>
+                      </td>
+                      <td>
+                        {f.assessment_status === 'potential_vulnerability'
+                          ? <span className="pill warn">Potential · unverified</span>
+                          : <span className="pill good">Observed · exploitability unverified</span>}
                       </td>
                       {mode === 'advanced' && (
                         <td>

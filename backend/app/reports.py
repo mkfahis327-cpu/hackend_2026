@@ -42,7 +42,7 @@ def build_json_report(scan: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_markdown_report(scan: dict[str, Any]) -> str:
-    """Render a structured Markdown report separating confirmed observations from AI hypotheses."""
+    """Render a report separating direct observations from unverified vulnerability candidates."""
     summary = scan.get("summary") or {}
     findings = scan.get("findings") or []
     scan_type = str(scan.get("scan_type", "website")).upper()
@@ -61,8 +61,8 @@ def build_markdown_report(scan: dict[str, Any]) -> str:
             f"Low ({summary.get('low', 0)}) | Info ({summary.get('info', 0)})"
         ),
         "",
-        "> Advisory Notice: Passive and static scanner findings are deterministic observations. "
-        "AI explanations are advisory hypotheses requiring human validation.",
+        "> Classification Notice: Confirmed observations describe evidence directly seen by the scanner; "
+        "they do not prove exploitability. Potential vulnerabilities are static/heuristic candidates requiring manual verification.",
         "",
     ]
 
@@ -78,25 +78,51 @@ def build_markdown_report(scan: dict[str, Any]) -> str:
             lines.append(f"- `{m.get('file')}` ({m.get('type')})")
         lines.append("")
 
-    lines.append("## Findings")
     if not findings:
+        lines.append("## Findings")
         lines.append("No issues matched the active checks. A clean scan does not prove the target is secure.")
     else:
-        for idx, f in enumerate(findings, start=1):
-            loc = f"{f.get('asset', '')}"
-            if f.get("line_number"):
-                loc = f"{loc}:{f['line_number']}"
-            lines.append(f"### {idx}. [{f.get('severity', 'Info')}] {f.get('title', 'Observation')}")
-            lines.append(f"- **Rule ID**: `{f.get('rule_id', '')}` · **Source**: {f.get('source', '')} · **Status**: {f.get('status', 'Open')}")
-            lines.append(f"- **Asset**: `{loc}`")
-            lines.append(f"- **Detail**: {f.get('detail', '')}")
-            if f.get("evidence"):
-                lines.append(f"- **Evidence**: `{f['evidence']}`")
-            lines.append(f"- **Recommended Fix**: {f.get('fix', '')}")
-            if f.get("ai_hypothesis"):
-                hyp = f["ai_hypothesis"]
-                lines.append(f"- **AI Hypothesis ({hyp.get('analyzed_by_model', '')})**: {hyp.get('summary', '')}")
+        groups = [
+            (
+                "Confirmed observations",
+                "Directly observed response/configuration evidence; security impact may still depend on context.",
+                [f for f in findings if f.get("assessment_status") != "potential_vulnerability"],
+                "confirmed_observation",
+            ),
+            (
+                "Potential vulnerabilities (unverified)",
+                "Static or heuristic matches only; review the code and runtime behavior before treating these as vulnerabilities.",
+                [f for f in findings if f.get("assessment_status") == "potential_vulnerability"],
+                "potential_vulnerability",
+            ),
+        ]
+        for heading, explanation, group, classification in groups:
+            lines.append(f"## {heading}")
+            lines.append(explanation)
+            if not group:
+                lines.append("")
+                lines.append("None recorded.")
+                lines.append("")
+                continue
             lines.append("")
+            for idx, f in enumerate(group, start=1):
+                loc = f"{f.get('asset', '')}"
+                if f.get("line_number"):
+                    loc = f"{loc}:{f['line_number']}"
+                lines.append(f"### {idx}. [{f.get('severity', 'Info')}] {f.get('title', 'Observation')}")
+                lines.append(
+                    f"- **Classification**: {'Potential vulnerability — unverified' if classification == 'potential_vulnerability' else 'Confirmed observation — exploitability not established'}"
+                )
+                lines.append(f"- **Rule ID**: `{f.get('rule_id', '')}` · **Source**: {f.get('source', '')} · **Status**: {f.get('status', 'Open')}")
+                lines.append(f"- **Asset**: `{loc}`")
+                lines.append(f"- **Detail**: {f.get('detail', '')}")
+                if f.get("evidence"):
+                    lines.append(f"- **Evidence**: `{f['evidence']}`")
+                lines.append(f"- **Recommended Fix**: {f.get('fix', '')}")
+                if f.get("ai_hypothesis"):
+                    hyp = f["ai_hypothesis"]
+                    lines.append(f"- **AI Hypothesis ({hyp.get('analyzed_by_model', '')})**: {hyp.get('summary', '')}")
+                lines.append("")
 
     if scan.get("ai_analysis"):
         lines.append(f"## Local Ollama Analysis ({scan.get('ai_model') or 'Ollama'})")
@@ -254,6 +280,13 @@ def build_pdf_report(scan: dict[str, Any]) -> bytes:
             )
             if f.get("evidence"):
                 block += f"<b>Evidence:</b> <font face='Courier' size='8'>{escape(str(f['evidence'])[:240])}</font><br/>"
+            assessment_status = f.get("assessment_status", "confirmed_observation")
+            classification = (
+                "Potential vulnerability (unverified)"
+                if assessment_status == "potential_vulnerability"
+                else "Confirmed observation (exploitability not established)"
+            )
+            block += f"<b>Classification:</b> {escape(classification)}<br/>"
             block += f"<b>Recommendation:</b> {escape(str(f.get('fix', '')))}"
             story.append(Paragraph(block, body_style))
             story.append(Spacer(1, 7))

@@ -7,6 +7,7 @@ Never extracts archives to disk or executes uploaded source code.
 from __future__ import annotations
 
 import io
+import json
 import re
 import zipfile
 from pathlib import PurePosixPath
@@ -313,6 +314,46 @@ def scan_code_text(
     return findings
 
 
+def _parse_dependencies(filename: str, text: str) -> list[dict[str, Any]]:
+    """Extract package names and pinned versions from requirements.txt or package.json."""
+    deps: list[dict[str, Any]] = []
+    lower_name = PurePosixPath(filename).name.lower()
+    if lower_name == "requirements.txt":
+        for line in text.splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if not clean or clean.startswith(("-", "git+", "http://", "https://")):
+                continue
+            m = re.match(r"^([a-zA-Z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|>=|<=|~=)?\s*([a-zA-Z0-9_.\-+]+)?", clean)
+            if m:
+                deps.append(
+                    {
+                        "name": m.group(1),
+                        "version": m.group(2) if "==" in clean and m.group(2) else None,
+                        "ecosystem": "PyPI",
+                        "manifest": filename,
+                    }
+                )
+    elif lower_name == "package.json":
+        try:
+            data = json.loads(text)
+            for section in ("dependencies", "devDependencies"):
+                block = data.get(section)
+                if isinstance(block, dict):
+                    for pkg_name, raw_ver in block.items():
+                        ver_match = re.search(r"(\d+\.\d+\.\d+(?:[-+.\w]+)?)", str(raw_ver))
+                        deps.append(
+                            {
+                                "name": str(pkg_name),
+                                "version": ver_match.group(1) if ver_match else None,
+                                "ecosystem": "npm",
+                                "manifest": filename,
+                            }
+                        )
+        except Exception:
+            pass
+    return deps[:40]
+
+
 def scan_software_archive(filename: str, data: bytes) -> dict[str, Any]:
     """Perform bounded in-memory static analysis of an uploaded ZIP source archive."""
     if not filename.lower().endswith(".zip"):
@@ -324,6 +365,7 @@ def scan_software_archive(filename: str, data: bytes) -> dict[str, Any]:
 
     findings: list[dict[str, Any]] = []
     manifests: list[dict[str, str]] = []
+    parsed_dependencies: list[dict[str, Any]] = []
     scanned_files: list[str] = []
     total_size = 0
 
@@ -394,6 +436,7 @@ def scan_software_archive(filename: str, data: bytes) -> dict[str, Any]:
             scanned_files.append(item.filename)
             if path.name in MANIFEST_NAMES:
                 manifests.append({"file": item.filename, "type": path.name})
+                parsed_dependencies.extend(_parse_dependencies(item.filename, text))
 
             findings.extend(scan_code_text(item.filename, text, source_label="Static analysis"))
 
@@ -404,10 +447,11 @@ def scan_software_archive(filename: str, data: bytes) -> dict[str, Any]:
         "scanned_files": scanned_files,
         "file_count": len(scanned_files),
         "dependency_manifests": manifests,
+        "parsed_dependencies": parsed_dependencies[:60],
         "findings": findings,
         "limitations": [
             "Bounded static pattern matching only; never extracts or executes uploaded code.",
-            "Binary files are skipped; dependency manifests are discovered without live CVE matching.",
+            "Binary files are skipped; dependency manifests can be checked on demand via OSV.dev in Findings.",
             "A clean result does not prove software is free of vulnerabilities.",
         ],
     }

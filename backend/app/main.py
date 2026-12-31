@@ -22,14 +22,23 @@ from .ai_service import (
     explain_scan_with_ollama,
     fetch_hf_model_detail,
     fetch_hf_models,
+    get_system_hardware,
     run_inference_chat,
     test_local_provider,
 )
+from .cve_service import (
+    correlate_findings_to_cwe,
+    query_osv_dependencies,
+    search_nvd_cves,
+)
 from .database import (
+    delete_custom_threat,
     delete_scan,
     get_scan,
+    list_custom_threats,
     list_findings,
     list_scans,
+    save_custom_threat,
     save_scan,
     update_finding_ai,
     update_finding_status,
@@ -40,9 +49,12 @@ from .intelligence import validate_public_target as _validate_public_target
 from .models import (
     AnalyzeFindingRequest,
     CodeScanRequest,
+    CustomThreatCreate,
+    CveQueryRequest,
     ExplainRequest,
     FindingStatusUpdate,
     InferenceChatRequest,
+    OsvCheckRequest,
     ProviderTestRequest,
     ScanRequest,
     SoftwareJsonScanRequest,
@@ -55,6 +67,7 @@ from .software_scanner import (
     scan_code_text,
     scan_software_archive,
 )
+from .threat_lab import WEBSITE_THREAT_MODULES, build_threat_proof_lookup
 
 
 app = FastAPI(
@@ -99,6 +112,7 @@ async def health():
     return {
         "status": "ok",
         "service": "Hackend Unified Security API",
+        "system": get_system_hardware(),
         "ollama": {
             "available": ollama["available"],
             "model": ollama["model"],
@@ -106,6 +120,12 @@ async def health():
             "base_url": ollama["base_url"],
         },
     }
+
+
+@app.get("/api/system/compatibility")
+def system_compatibility():
+    hw = get_system_hardware()
+    return {"system": hw}
 
 
 @app.post("/api/scan")
@@ -210,6 +230,55 @@ async def create_software_scan(request: Request):
 @app.get("/api/lab/targets")
 def get_lab_targets():
     return {"targets": VULNERABILITY_LAB_TARGETS}
+
+
+@app.get("/api/lab/threats")
+def get_lab_threats():
+    custom = list_custom_threats()
+    return {
+        "threats": [*WEBSITE_THREAT_MODULES, *custom],
+        "rule_to_threat": build_threat_proof_lookup(),
+    }
+
+
+@app.post("/api/lab/threats")
+def add_lab_threat(req: CustomThreatCreate):
+    created = save_custom_threat(req.model_dump())
+    return created
+
+
+@app.delete("/api/lab/threats/{db_id}")
+def remove_lab_threat(db_id: int):
+    if not delete_custom_threat(db_id):
+        raise HTTPException(404, "Custom threat not found")
+    return {"deleted": True, "id": db_id}
+
+
+@app.get("/api/cve/correlate")
+def cve_correlate(scan_id: Optional[int] = Query(default=None, gt=0)):
+    if scan_id is not None:
+        scan = get_scan(scan_id)
+        if not scan:
+            raise HTTPException(404, "Scan not found")
+        return correlate_findings_to_cwe(scan.get("findings") or [], scan=scan)
+    findings = list_findings(limit=200)
+    return correlate_findings_to_cwe(findings, scan=None)
+
+
+@app.post("/api/cve/search")
+async def cve_search(req: CveQueryRequest):
+    try:
+        return await search_nvd_cves(req.query, limit=req.limit)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"NIST NVD CVE API unreachable: {type(exc).__name__}") from exc
+
+
+@app.post("/api/cve/osv")
+async def cve_osv_check(req: OsvCheckRequest):
+    try:
+        return await query_osv_dependencies([p.model_dump() for p in req.packages])
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"OSV.dev API unreachable: {type(exc).__name__}") from exc
 
 
 @app.post("/api/scans/code")
@@ -346,6 +415,7 @@ async def explain(req: ExplainRequest):
             record,
             model=req.model,
             base_url=req.base_url,
+            mode=req.mode,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
         )

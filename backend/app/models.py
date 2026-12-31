@@ -40,10 +40,23 @@ class SoftwareJsonScanRequest(BaseModel):
     authorized: bool = Field(default=False)
 
 
+class CustomThreatCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=140)
+    category: str = Field(default="Emerging Threat", min_length=2, max_length=80)
+    severity: Literal["Critical", "High", "Medium", "Low", "Info"] = "Medium"
+    simple_description: str = Field(..., min_length=10, max_length=2000)
+    threat_proof: str = Field(..., min_length=5, max_length=4000)
+    fix_summary: str = Field(..., min_length=5, max_length=2000)
+    fix_snippet: str = Field(default="", max_length=4000)
+    cwe_id: str = Field(default="", max_length=40)
+    owasp_category: str = Field(default="", max_length=120)
+
+
 class ExplainRequest(BaseModel):
     scan_id: int = Field(gt=0)
     model: Optional[str] = Field(default=None, max_length=200)
     base_url: Optional[str] = Field(default=None, max_length=300)
+    mode: Literal["simple", "advanced"] = "simple"
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=1024, ge=64, le=4096)
 
@@ -84,6 +97,21 @@ class InferenceChatRequest(BaseModel):
     api_key: Optional[str] = Field(default=None, max_length=500)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=512, ge=16, le=4096)
+
+
+class CveQueryRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=120)
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class OsvDependencyItem(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    version: Optional[str] = Field(default=None, max_length=60)
+    ecosystem: Literal["PyPI", "npm"] = "PyPI"
+
+
+class OsvCheckRequest(BaseModel):
+    packages: list[OsvDependencyItem] = Field(..., min_length=1, max_length=30)
 
 
 class FindingItem(BaseModel):

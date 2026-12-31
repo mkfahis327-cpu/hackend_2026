@@ -1,11 +1,15 @@
 """Local AI (Ollama / Magnitude / OpenAI-compatible loopback) and Hugging Face Hub discovery via HTTPX."""
 from __future__ import annotations
 
+import ctypes
 import ipaddress
 import json
 import math
 import os
+import platform
 import re
+import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -273,6 +277,7 @@ async def explain_scan_with_ollama(
     scan_record: dict[str, Any],
     model: Optional[str] = None,
     base_url: Optional[str] = None,
+    mode: str = "simple",
     temperature: float = 0.2,
     max_tokens: int = 1024,
 ) -> dict[str, Any]:
@@ -286,10 +291,17 @@ async def explain_scan_with_ollama(
         if health.get("available") and health.get("model"):
             resolved_model = health["model"]
 
+    audience_instruction = (
+        "Write in clear, simple English for a website owner or beginner. Avoid unexplained jargon, "
+        "explain what each issue means in everyday terms, and list the top 3 concrete fixes first."
+        if mode == "simple"
+        else "Write for a security engineer with technical depth: reference exact headers, protocols, CWE classes, and implementation-ready remediation."
+    )
+
     prompt = (
-        "Act as a cautious defensive application-security analyst. Explain ONLY the supplied scanner observations "
-        "and findings. Do not invent vulnerabilities or claim exploitability without evidence. Distinguish "
-        "observed configuration issues from inferred risk. Return concise Markdown with:\n"
+        f"Act as a cautious defensive application-security analyst. {audience_instruction} "
+        "Explain ONLY the supplied scanner observations and findings. Do not invent vulnerabilities or claim "
+        "exploitability without evidence. Distinguish observed configuration issues from inferred risk. Return concise Markdown with:\n"
         "1. Executive Summary\n"
         "2. Prioritized Findings & Concrete Fixes\n"
         "3. Confidence & Limitations\n"
@@ -444,7 +456,236 @@ def _estimate_hardware(param_count: Optional[str], is_gguf: bool) -> dict[str, A
     }
 
 
-def _normalize_hf_model(raw: dict[str, Any]) -> dict[str, Any]:
+def get_system_hardware() -> dict[str, Any]:
+    """Detect real host OS, CPU, RAM, disk, and optional NVIDIA GPU VRAM without external packages."""
+    ram_total_gb: Optional[float] = None
+    ram_avail_gb: Optional[float] = None
+
+    system_name = platform.system()
+    try:
+        if system_name == "Windows":
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                ram_total_gb = round(stat.ullTotalPhys / (1024 ** 3), 2)
+                ram_avail_gb = round(stat.ullAvailPhys / (1024 ** 3), 2)
+        elif os.path.exists("/proc/meminfo"):
+            meminfo: dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split(":")
+                    if len(parts) == 2:
+                        num_match = re.search(r"(\d+)", parts[1])
+                        if num_match:
+                            meminfo[parts[0].strip()] = int(num_match.group(1))
+            if "MemTotal" in meminfo:
+                ram_total_gb = round(meminfo["MemTotal"] / (1024 ** 2), 2)
+            if "MemAvailable" in meminfo:
+                ram_avail_gb = round(meminfo["MemAvailable"] / (1024 ** 2), 2)
+    except Exception:
+        pass
+
+    disk_free_gb: Optional[float] = None
+    try:
+        disk_free_gb = round(shutil.disk_usage(os.getcwd()).free / (1024 ** 3), 2)
+    except Exception:
+        pass
+
+    gpu_name: Optional[str] = None
+    gpu_vram_gb: Optional[float] = None
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            first = proc.stdout.strip().splitlines()[0]
+            parts = [p.strip() for p in first.split(",")]
+            if len(parts) >= 2:
+                gpu_name = parts[0]
+                gpu_vram_gb = round(float(parts[1]) / 1024.0, 2)
+    except Exception:
+        pass
+
+    return {
+        "os": f"{system_name} {platform.release()}".strip(),
+        "arch": platform.machine(),
+        "cpu_cores": os.cpu_count() or 1,
+        "ram_total_gb": ram_total_gb,
+        "ram_available_gb": ram_avail_gb,
+        "disk_free_gb": disk_free_gb,
+        "gpu_name": gpu_name,
+        "gpu_vram_gb": gpu_vram_gb,
+    }
+
+
+def evaluate_model_compatibility(
+    hardware: dict[str, Any],
+    param_count: Optional[str],
+    is_gguf: bool,
+) -> dict[str, Any]:
+    """Assess whether the current machine can realistically run a given Hugging Face model."""
+    est = _estimate_hardware(param_count, is_gguf)
+    min_gb = est.get("min_ram_gb")
+    rec_gb = est.get("recommended_ram_gb")
+    total_ram = hardware.get("ram_total_gb")
+    avail_ram = hardware.get("ram_available_gb")
+    vram = hardware.get("gpu_vram_gb")
+
+    if min_gb is None:
+        return {
+            "status": "Unknown Size",
+            "supported": None,
+            "estimated_min_ram_gb": None,
+            "estimated_rec_ram_gb": None,
+            "accel": "Unknown",
+            "reason": "Model parameter count is missing; inspect repository file sizes before running.",
+        }
+
+    if total_ram is None:
+        return {
+            "status": "Unknown Host RAM",
+            "supported": None,
+            "estimated_min_ram_gb": min_gb,
+            "estimated_rec_ram_gb": rec_gb,
+            "accel": "CPU / GPU",
+            "reason": f"Needs ~{min_gb} GB RAM ({rec_gb} GB recommended); host RAM unavailable.",
+        }
+
+    if vram is not None and vram >= min_gb:
+        accel = f"GPU ({hardware.get('gpu_name')}, {vram} GB VRAM)"
+    else:
+        accel = "CPU + System RAM"
+
+    if min_gb > total_ram:
+        return {
+            "status": "Not Supported",
+            "supported": False,
+            "estimated_min_ram_gb": min_gb,
+            "estimated_rec_ram_gb": rec_gb,
+            "accel": accel,
+            "reason": f"Needs ~{min_gb} GB RAM, exceeding your {total_ram} GB system RAM. Choose a smaller or GGUF model.",
+        }
+
+    if (avail_ram is not None and min_gb > avail_ram) or (rec_gb is not None and rec_gb > total_ram):
+        return {
+            "status": "Tight Fit",
+            "supported": True,
+            "estimated_min_ram_gb": min_gb,
+            "estimated_rec_ram_gb": rec_gb,
+            "accel": accel,
+            "reason": (
+                f"Fits {total_ram} GB total RAM (~{min_gb} GB min), but free RAM is {avail_ram} GB "
+                f"(recommended {rec_gb} GB). Close heavy apps or use Q4 GGUF."
+            ),
+        }
+
+    return {
+        "status": "Supported",
+        "supported": True,
+        "estimated_min_ram_gb": min_gb,
+        "estimated_rec_ram_gb": rec_gb,
+        "accel": accel,
+        "reason": f"Supported on your system ({total_ram} GB RAM / {avail_ram} GB free). Est. {min_gb}–{rec_gb} GB needed.",
+    }
+
+
+def evaluate_model_safety(
+    model_id: str,
+    siblings: list[dict[str, Any]],
+    formats: set[str],
+    license_val: Optional[str],
+    is_gated: bool,
+    downloads: int,
+) -> dict[str, Any]:
+    """Perform static repository safety checks on a Hugging Face model before download."""
+    filenames = [str(s.get("rfilename") or s.get("filename") or "") for s in siblings if isinstance(s, dict)]
+    lower_names = [f.lower() for f in filenames]
+
+    pickle_files = [f for f in filenames if f.lower().endswith((".bin", ".pt", ".pth", ".ckpt", ".pkl"))]
+    python_files = [f for f in filenames if f.lower().endswith(".py")]
+    safe_files = [f for f in filenames if f.lower().endswith((".gguf", ".safetensors", ".onnx"))]
+
+    warnings: list[str] = []
+    checks: list[dict[str, Any]] = []
+
+    if pickle_files and not safe_files:
+        warnings.append(
+            f"Contains pickle-based weight file(s) ({pickle_files[0]}) with no GGUF/Safetensors alternative. "
+            "Pickle weights can execute arbitrary Python code on load."
+        )
+        checks.append({"label": "Weight format", "ok": False, "detail": "Pickle (.bin/.pt/.ckpt) deserialization risk"})
+    elif pickle_files and safe_files:
+        warnings.append(
+            f"Includes legacy pickle weights alongside safer formats ({', '.join(sorted(formats))}). Download only .gguf or .safetensors."
+        )
+        checks.append({"label": "Weight format", "ok": True, "detail": "Safe GGUF/Safetensors available (skip .bin/.pt)"})
+    elif safe_files or "GGUF" in formats or "safetensors" in formats:
+        checks.append({"label": "Weight format", "ok": True, "detail": "Data-only format (GGUF / Safetensors)"})
+    else:
+        checks.append({"label": "Weight format", "ok": None, "detail": "Format list incomplete; verify files on HF Hub"})
+
+    if python_files:
+        warnings.append(
+            f"Contains {len(python_files)} custom Python file(s) (e.g. {python_files[0]}). "
+            "Do not enable trust_remote_code=True without reading the code."
+        )
+        checks.append({"label": "Remote code check", "ok": False, "detail": f"{len(python_files)} custom .py file(s) present"})
+    else:
+        checks.append({"label": "Remote code check", "ok": True, "detail": "No custom modeling .py files detected"})
+
+    if license_val:
+        checks.append({"label": "License check", "ok": True, "detail": f"Declared license: {license_val}"})
+    else:
+        warnings.append("No explicit license metadata declared; review model card terms before commercial use.")
+        checks.append({"label": "License check", "ok": False, "detail": "License unspecified"})
+
+    if is_gated:
+        warnings.append("Gated repository: requires accepting author terms and authenticating with a Hugging Face token.")
+
+    if downloads < 100:
+        warnings.append("Low download count (< 100); verify author provenance and SHA checksums carefully.")
+
+    if pickle_files and not safe_files:
+        verdict = "Caution: Pickle Code-Execution Risk"
+        risk_level = "High"
+    elif python_files or not license_val:
+        verdict = "Review Recommended"
+        risk_level = "Medium"
+    else:
+        verdict = "Safe Weight Format"
+        risk_level = "Low"
+
+    return {
+        "verdict": verdict,
+        "risk_level": risk_level,
+        "safe_to_pull_gguf": bool("GGUF" in formats or "safetensors" in formats) and not (pickle_files and not safe_files),
+        "has_pickle_weights": bool(pickle_files),
+        "has_custom_python": bool(python_files),
+        "custom_python_files": python_files[:6],
+        "pickle_files": pickle_files[:6],
+        "warnings": warnings,
+        "checks": checks,
+    }
+
+
+def _normalize_hf_model(raw: dict[str, Any], hardware: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     mid = str(raw.get("id") or raw.get("modelId") or "")
     parts = mid.split("/")
     author = str(raw.get("author") or (parts[0] if len(parts) > 1 else "community"))
@@ -493,6 +734,9 @@ def _normalize_hf_model(raw: dict[str, Any]) -> dict[str, Any]:
 
     param_count = _parse_param_count(tags, mid, safetensors.get("total"))
     lower_all = f"{mid} {' '.join(tags)}".lower()
+    is_gated = raw.get("gated") in (True, "auto", "manual")
+    downloads = int(raw.get("downloads") or 0)
+    hw = hardware or get_system_hardware()
 
     return {
         "id": mid,
@@ -501,11 +745,11 @@ def _normalize_hf_model(raw: dict[str, Any]) -> dict[str, Any]:
         "pipeline_tag": raw.get("pipeline_tag"),
         "library_name": raw.get("library_name"),
         "parameter_count": param_count,
-        "downloads": raw.get("downloads", 0),
+        "downloads": downloads,
         "likes": raw.get("likes", 0),
         "last_modified": raw.get("lastModified"),
         "license": license_val,
-        "gated": raw.get("gated") in (True, "auto", "manual"),
+        "gated": is_gated,
         "formats": sorted(formats),
         "is_gguf": is_gguf,
         "sample_gguf_files": gguf_files[:8],
@@ -513,6 +757,8 @@ def _normalize_hf_model(raw: dict[str, Any]) -> dict[str, Any]:
         "is_code_focused": any(k in lower_all for k in ("coder", "code", "starcoder", "codellama", "qwen2.5-coder")),
         "is_security_focused": any(k in lower_all for k in ("security", "cyber", "vuln", "pentest", "infosec")),
         "hardware_estimate": _estimate_hardware(param_count, is_gguf),
+        "system_compatibility": evaluate_model_compatibility(hw, param_count, is_gguf),
+        "safety_audit": evaluate_model_safety(mid, siblings, formats, license_val, is_gated, downloads),
         "ollama_command": f"ollama run hf.co/{mid}" if is_gguf else f"# Choose a GGUF variant first:\nollama run hf.co/{mid}",
         "url": f"{HF_BASE_URL}/{'/'.join(quote(p, safe='') for p in mid.split('/'))}",
     }
@@ -556,8 +802,9 @@ async def fetch_hf_models(
         resp.raise_for_status()
         raw_items = resp.json()
 
-    models = [_normalize_hf_model(item) for item in raw_items if isinstance(item, dict)]
-    return {"connected": True, "count": len(models), "models": models}
+    hw = get_system_hardware()
+    models = [_normalize_hf_model(item, hardware=hw) for item in raw_items if isinstance(item, dict)]
+    return {"connected": True, "count": len(models), "system": hw, "models": models}
 
 
 async def fetch_hf_model_detail(model_id: str) -> dict[str, Any]:
@@ -570,10 +817,11 @@ async def fetch_hf_model_detail(model_id: str) -> dict[str, Any]:
         resp = await client.get(f"{HF_BASE_URL}/api/models/{safe_path}", headers=_hf_headers())
         resp.raise_for_status()
         raw = resp.json()
-    norm = _normalize_hf_model(raw)
+    hw = get_system_hardware()
+    norm = _normalize_hf_model(raw, hardware=hw)
     siblings = [
         {"filename": s.get("rfilename"), "size": s.get("size")}
         for s in (raw.get("siblings") or [])
         if isinstance(s, dict) and s.get("rfilename")
     ]
-    return {"connected": True, "model": {**norm, "file_count": len(siblings), "top_files": siblings[:16]}}
+    return {"connected": True, "system": hw, "model": {**norm, "file_count": len(siblings), "top_files": siblings[:16]}}

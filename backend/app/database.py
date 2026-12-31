@@ -97,6 +97,24 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_scan_id ON findings(scan_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS custom_threats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            simple_description TEXT NOT NULL,
+            threat_proof TEXT NOT NULL,
+            fix_summary TEXT NOT NULL,
+            fix_snippet TEXT DEFAULT '',
+            cwe_id TEXT DEFAULT '',
+            owasp_category TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
     conn.commit()
 
 
@@ -385,3 +403,80 @@ def update_finding_ai(finding_id: int, ai_hypothesis: dict[str, Any]) -> Optiona
             return None
         row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
     return _row_to_finding(row) if row else None
+
+
+def list_custom_threats() -> list[dict[str, Any]]:
+    with _db() as conn:
+        rows = conn.execute("SELECT * FROM custom_threats ORDER BY id DESC").fetchall()
+    return [
+        {
+            "id": f"custom-threat-{r['id']}",
+            "db_id": r["id"],
+            "name": r["name"],
+            "category": r["category"],
+            "severity": r["severity"],
+            "is_emerging": True,
+            "is_custom": True,
+            "cwe_id": r["cwe_id"],
+            "owasp_category": r["owasp_category"],
+            "related_rules": [],
+            "simple_description": r["simple_description"],
+            "advanced_technical": r["simple_description"],
+            "threat_proof": r["threat_proof"],
+            "fix_summary": r["fix_summary"],
+            "fix_snippet": r["fix_snippet"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def save_custom_threat(payload: dict[str, Any]) -> dict[str, Any]:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO custom_threats (
+                name, category, severity, simple_description, threat_proof,
+                fix_summary, fix_snippet, cwe_id, owasp_category, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["name"],
+                payload["category"],
+                payload["severity"],
+                payload["simple_description"],
+                payload["threat_proof"],
+                payload["fix_summary"],
+                payload.get("fix_snippet", ""),
+                payload.get("cwe_id", ""),
+                payload.get("owasp_category", ""),
+                created_at,
+            ),
+        )
+        new_id = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM custom_threats WHERE id = ?", (new_id,)).fetchone()
+    return {
+        "id": f"custom-threat-{row['id']}",
+        "db_id": row["id"],
+        "name": row["name"],
+        "category": row["category"],
+        "severity": row["severity"],
+        "is_emerging": True,
+        "is_custom": True,
+        "cwe_id": row["cwe_id"],
+        "owasp_category": row["owasp_category"],
+        "related_rules": [],
+        "simple_description": row["simple_description"],
+        "advanced_technical": row["simple_description"],
+        "threat_proof": row["threat_proof"],
+        "fix_summary": row["fix_summary"],
+        "fix_snippet": row["fix_snippet"],
+        "created_at": row["created_at"],
+    }
+
+
+def delete_custom_threat(db_id: int) -> bool:
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM custom_threats WHERE id = ?", (db_id,))
+        return cur.rowcount > 0

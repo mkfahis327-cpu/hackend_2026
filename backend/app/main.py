@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from pathlib import Path, PurePosixPath
@@ -25,7 +26,9 @@ from .ai_service import (
     get_system_hardware,
     run_inference_chat,
     test_local_provider,
+    validate_loopback_url,
 )
+from .ai_benchmark import run_model_benchmark
 from .cve_service import (
     correlate_findings_to_cwe,
     query_osv_dependencies,
@@ -33,6 +36,7 @@ from .cve_service import (
 )
 from .database import (
     delete_custom_threat,
+    delete_ai_role_assignment,
     delete_scan,
     compare_website_scan,
     get_scan,
@@ -43,12 +47,23 @@ from .database import (
     save_scan,
     update_finding_ai,
     update_finding_status,
+    get_inference_metrics,
+    get_opencode_session,
+    get_project,
+    list_ai_role_assignments,
+    list_model_benchmarks,
+    list_opencode_sessions,
+    list_projects,
+    save_ai_role_assignment,
+    save_inference_event,
+    save_opencode_session,
     update_scan_ai,
 )
 from .intelligence import perform_website_scan
 from .intelligence import validate_public_target as _validate_public_target
 from .models import (
     AnalyzeFindingRequest,
+    AiRoleAssignmentRequest,
     CodeScanRequest,
     CodeFilesScanRequest,
     CustomThreatCreate,
@@ -56,11 +71,38 @@ from .models import (
     ExplainRequest,
     FindingStatusUpdate,
     InferenceChatRequest,
+    ModelBenchmarkRequest,
+    OpenCodeInvestigationRequest,
+    OpenCodePermissionReply,
     OsvCheckRequest,
+    ProjectCreateRequest,
+    ProjectPatchRequest,
+    ProjectScanRequest,
     ProviderTestRequest,
     ScanRequest,
     SoftwareJsonScanRequest,
     summarize_findings,
+)
+from .opencode_service import (
+    OpenCodeServiceError,
+    check_opencode_health,
+    get_investigation_response,
+    get_pending_permissions,
+    respond_to_permission,
+    submit_investigation,
+)
+from .project_workspace import (
+    ProjectConflictError,
+    create_project,
+    create_project_from_zip,
+    create_reviewable_patch,
+    decide_project_patch,
+    delete_project_workspace,
+    project_files,
+    project_patches,
+    read_project_file,
+    source_files_for_scan,
+    validate_project_id,
 )
 from .reports import build_json_report, build_markdown_report, build_pdf_report
 from .software_scanner import (
@@ -89,6 +131,13 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+AI_ROLES = {
+    "security_analyst",
+    "code_reviewer",
+    "report_writer",
+    "second_opinion",
+}
 
 
 def validate_public_target(url: str):
@@ -180,6 +229,33 @@ def _parse_multipart_stdlib(content_type: str, body: bytes) -> tuple[str, bytes,
             val = part.get_content() if hasattr(part, "get_content") else part.get_payload()
             authorized = str(val).strip().lower() in {"true", "1", "yes", "on"}
     return filename, data, authorized
+
+
+def _parse_project_zip_multipart(
+    content_type: str,
+    body: bytes,
+) -> tuple[str, str, bytes, bool]:
+    raw_msg = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + body
+    msg = BytesParser(policy=email_policy).parsebytes(raw_msg)
+    if not msg.is_multipart():
+        raise HTTPException(400, "Invalid project ZIP upload payload.")
+    name = "Uploaded project"
+    filename = "project.zip"
+    data = b""
+    authorized = False
+    for part in msg.iter_parts():
+        field_name = part.get_param("name", header="content-disposition")
+        if field_name == "file":
+            filename = Path(part.get_filename() or "project.zip").name
+            payload = part.get_payload(decode=True)
+            data = payload if isinstance(payload, bytes) else b""
+        elif field_name == "name":
+            value = part.get_content() if hasattr(part, "get_content") else part.get_payload()
+            name = str(value).strip() or name
+        elif field_name == "authorized":
+            value = part.get_content() if hasattr(part, "get_content") else part.get_payload()
+            authorized = str(value).strip().lower() in {"true", "1", "yes", "on"}
+    return name, filename, data, authorized
 
 
 @app.post("/api/software-scans")
@@ -371,6 +447,288 @@ def scan_source_files(req: CodeFilesScanRequest):
     }
 
 
+@app.get("/api/projects")
+def get_projects():
+    return {"items": list_projects()}
+
+
+@app.post("/api/projects")
+def create_managed_project(req: ProjectCreateRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Confirm that you own or are authorized to manage these source files.")
+    try:
+        return create_project(req.name, req.files)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/projects/zip")
+async def create_managed_project_from_zip(request: Request):
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" not in content_type:
+        raise HTTPException(415, "Submit a ZIP project as multipart/form-data.")
+    body = await request.body()
+    if len(body) > MAX_ARCHIVE_BYTES + 1024 * 1024:
+        raise HTTPException(400, "Archive exceeds the 20 MB upload limit.")
+    name, filename, data, authorized = _parse_project_zip_multipart(
+        request.headers.get("content-type", ""),
+        body,
+    )
+    if not authorized:
+        raise HTTPException(403, "Confirm that you own or are authorized to manage this source archive.")
+    try:
+        return create_project_from_zip(name, filename, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}")
+def get_managed_project(project_id: str):
+    try:
+        safe_id = validate_project_id(project_id)
+        project = get_project(safe_id)
+        if not project:
+            raise HTTPException(404, "Project not found.")
+        return {
+            **project,
+            "files": project_files(safe_id),
+            "patches": project_patches(safe_id),
+        }
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/files")
+def get_managed_project_files(project_id: str):
+    try:
+        return {"items": project_files(project_id)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/file")
+def get_managed_project_file(project_id: str, path: str = Query(..., min_length=1, max_length=240)):
+    try:
+        return read_project_file(project_id, path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/scan")
+def scan_managed_project(project_id: str, req: ProjectScanRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Confirm authorization before scanning this managed project.")
+    try:
+        safe_id = validate_project_id(project_id)
+        project = get_project(safe_id)
+        if not project:
+            raise HTTPException(404, "Project not found.")
+        files = source_files_for_scan(safe_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    findings = []
+    for filename, code in files:
+        findings.extend(
+            scan_code_text(filename, code, source_label="Managed project static scanner")
+        )
+    summary = summarize_findings(findings)
+    result = {
+        "scan_type": "software",
+        "target": project["name"],
+        "project_id": safe_id,
+        "summary": summary,
+        "findings": findings,
+        "scanned_files": [filename for filename, _ in files],
+        "file_count": len(files),
+        "limitations": [
+            "Deterministic static pattern rules only. Source files are never executed.",
+            "Potential findings require manual review in project context.",
+        ],
+    }
+    scan_id, created_at, persisted_findings = save_scan(
+        scan_type="software",
+        target=project["name"],
+        summary=summary,
+        result=result,
+        findings=findings,
+    )
+    return {
+        **result,
+        "id": scan_id,
+        "created_at": created_at,
+        "findings": persisted_findings,
+    }
+
+
+@app.delete("/api/projects/{project_id}")
+def remove_managed_project(project_id: str):
+    try:
+        delete_project_workspace(project_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"deleted": True, "id": project_id}
+
+
+@app.get("/api/projects/{project_id}/patches")
+def get_managed_project_patches(project_id: str):
+    try:
+        return {"items": project_patches(project_id)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/patches")
+def propose_managed_project_patch(project_id: str, req: ProjectPatchRequest):
+    try:
+        return create_reviewable_patch(
+            project_id,
+            req.file_path,
+            req.original_content,
+            req.proposed_content,
+            req.explanation,
+            req.finding_id,
+        )
+    except ProjectConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/patches/{patch_id}/{decision}")
+def review_managed_project_patch(project_id: str, patch_id: str, decision: str):
+    try:
+        return decide_project_patch(project_id, patch_id, decision)
+    except ProjectConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/opencode/health")
+async def opencode_health():
+    try:
+        return await check_opencode_health()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/opencode/investigate")
+async def investigate_with_opencode(req: OpenCodeInvestigationRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Explicitly authorize the local OpenCode agent to read this project.")
+    try:
+        safe_project_id = validate_project_id(req.project_id)
+        project = get_project(safe_project_id)
+        if not project:
+            raise HTTPException(404, "Project not found.")
+        if req.file_path:
+            read_project_file(safe_project_id, req.file_path)
+        session = await submit_investigation(
+            safe_project_id,
+            {
+                "title": req.finding_title,
+                "rule_id": req.rule_id,
+                "severity": req.severity,
+                "file_path": req.file_path,
+                "line_number": req.line_number,
+                "evidence": req.evidence,
+                "explanation": req.explanation,
+                "recommended_fix": req.recommended_fix,
+            },
+        )
+        return save_opencode_session(session["session_id"], safe_project_id, session["title"])
+    except OpenCodeServiceError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/opencode-sessions")
+def get_project_opencode_sessions(project_id: str):
+    try:
+        safe_id = validate_project_id(project_id)
+        if not get_project(safe_id):
+            raise HTTPException(404, "Project not found.")
+        return {"items": list_opencode_sessions(safe_id)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/opencode/sessions/{session_id}")
+async def get_opencode_investigation(session_id: str):
+    record = get_opencode_session(session_id)
+    if not record:
+        raise HTTPException(404, "OpenCode investigation session not found.")
+    try:
+        return await get_investigation_response(session_id, record["project_id"])
+    except OpenCodeServiceError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/opencode/sessions/{session_id}/permissions")
+async def get_opencode_investigation_permissions(session_id: str):
+    record = get_opencode_session(session_id)
+    if not record:
+        raise HTTPException(404, "OpenCode investigation session not found.")
+    try:
+        return {"items": await get_pending_permissions(session_id, record["project_id"])}
+    except OpenCodeServiceError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/opencode/sessions/{session_id}/permissions/{permission_id}")
+async def respond_to_opencode_permission(
+    session_id: str,
+    permission_id: str,
+    req: OpenCodePermissionReply,
+):
+    record = get_opencode_session(session_id)
+    if not record:
+        raise HTTPException(404, "OpenCode investigation session not found.")
+    try:
+        return await respond_to_permission(
+            session_id,
+            record["project_id"],
+            permission_id,
+            req.response,
+        )
+    except OpenCodeServiceError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @app.get("/api/scans")
 def get_scan_history(
     limit: int = Query(default=50, ge=1, le=200),
@@ -455,8 +813,10 @@ async def test_ai_provider(req: ProviderTestRequest):
 
 @app.post("/api/ai/chat")
 async def ai_chat(req: InferenceChatRequest):
+    started = time.perf_counter()
+    prompt_size = sum(len(message.content) for message in req.messages)
     try:
-        return await run_inference_chat(
+        result = await run_inference_chat(
             provider_type=req.provider_type,
             base_url=req.base_url,
             model_id=req.model_id,
@@ -468,7 +828,76 @@ async def ai_chat(req: InferenceChatRequest):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except httpx.HTTPError as exc:
+        save_inference_event(
+            req.provider_type,
+            req.model_id,
+            "manual_test",
+            round((time.perf_counter() - started) * 1000, 1),
+            None,
+            prompt_size // 4,
+            None,
+            False,
+            type(exc).__name__,
+        )
         raise HTTPException(503, f"Local AI provider unavailable: {type(exc).__name__}") from exc
+    content = str(result.get("content") or "")
+    save_inference_event(
+        req.provider_type,
+        req.model_id,
+        "manual_test",
+        result.get("latency_ms"),
+        result.get("tokens_per_second"),
+        prompt_size // 4,
+        len(content) // 4,
+        True,
+    )
+    return result
+
+
+@app.get("/api/ai/roles")
+def get_ai_role_assignments():
+    return {"items": list_ai_role_assignments()}
+
+
+@app.post("/api/ai/roles/{role}")
+def set_ai_role_assignment(role: str, req: AiRoleAssignmentRequest):
+    if role not in AI_ROLES:
+        raise HTTPException(404, "Unknown AI analysis role.")
+    try:
+        base_url = validate_loopback_url(req.base_url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return save_ai_role_assignment(role, req.provider_type, base_url, req.model_id.strip())
+
+
+@app.delete("/api/ai/roles/{role}")
+def remove_ai_role_assignment(role: str):
+    if role not in AI_ROLES:
+        raise HTTPException(404, "Unknown AI analysis role.")
+    if not delete_ai_role_assignment(role):
+        raise HTTPException(404, "No model is assigned to this role.")
+    return {"deleted": True, "role": role}
+
+
+@app.post("/api/ai/benchmarks")
+async def benchmark_ai_model(req: ModelBenchmarkRequest):
+    try:
+        base_url = validate_loopback_url(req.base_url)
+        return await run_model_benchmark(req.provider_type, base_url, req.model_id.strip())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, f"Local AI provider unavailable during benchmark: {type(exc).__name__}") from exc
+
+
+@app.get("/api/ai/benchmarks")
+def get_ai_benchmark_history(limit: int = Query(default=30, ge=1, le=100)):
+    return {"items": list_model_benchmarks(limit)}
+
+
+@app.get("/api/ai/metrics")
+def get_ai_inference_metrics(limit: int = Query(default=100, ge=1, le=500)):
+    return get_inference_metrics(limit)
 
 
 @app.post("/api/ai/explain")
@@ -476,41 +905,97 @@ async def explain(req: ExplainRequest):
     record = get_scan(req.scan_id)
     if not record:
         raise HTTPException(404, "Scan not found")
+    assignment = list_ai_role_assignments().get("report_writer")
+    provider_type = assignment["provider_type"] if assignment else "ollama"
+    model = assignment["model_id"] if assignment else req.model
+    base_url = assignment["base_url"] if assignment else req.base_url
+    started = time.perf_counter()
+    prompt_size = len(str(record))
     try:
         res = await explain_scan_with_ollama(
             record,
-            model=req.model,
-            base_url=req.base_url,
+            model=model,
+            base_url=base_url,
+            provider_type=provider_type,
             mode=req.mode,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
         )
         update_scan_ai(req.scan_id, res["explanation"], res["model"])
+        save_inference_event(
+            provider_type,
+            res["model"],
+            "scan_explanation",
+            res.get("latency_ms"),
+            res.get("tokens_per_second"),
+            prompt_size // 4,
+            len(str(res.get("explanation") or "")) // 4,
+            True,
+        )
         return res
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except httpx.HTTPError as exc:
+        save_inference_event(
+            provider_type,
+            model or "",
+            "scan_explanation",
+            round((time.perf_counter() - started) * 1000, 1),
+            None,
+            prompt_size // 4,
+            None,
+            False,
+            type(exc).__name__,
+        )
         raise HTTPException(503, "Ollama is unavailable. Start Ollama and pull a local model first.") from exc
 
 
 @app.post("/api/ai/analyze-finding")
 async def analyze_finding(req: AnalyzeFindingRequest):
+    assignment = list_ai_role_assignments().get(req.role)
+    provider_type = assignment["provider_type"] if assignment else req.provider_type
+    base_url = assignment["base_url"] if assignment else req.base_url
+    model = assignment["model_id"] if assignment else req.model
+    started = time.perf_counter()
+    prompt_size = len(str(req.finding)) + len(str(req.evidence or ""))
     try:
         res = await analyze_single_finding_with_ollama(
             req.finding,
-            model=req.model,
-            base_url=req.base_url,
+            model=model,
+            base_url=base_url,
+            provider_type=provider_type,
             role=req.role,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
         )
         if req.finding_id:
             update_finding_ai(req.finding_id, res)
+        save_inference_event(
+            provider_type,
+            res.get("analyzed_by_model") or model or "",
+            req.role,
+            res.get("latency_ms"),
+            res.get("tokens_per_second"),
+            prompt_size // 4,
+            len(str(res.get("raw_response") or "")) // 4,
+            True,
+        )
         return res
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(503, "Ollama is unavailable. Start Ollama and pull a local model first.") from exc
+        save_inference_event(
+            provider_type,
+            model or "",
+            req.role,
+            round((time.perf_counter() - started) * 1000, 1),
+            None,
+            prompt_size // 4,
+            None,
+            False,
+            type(exc).__name__,
+        )
+        raise HTTPException(503, "The assigned local AI provider is unavailable.") from exc
 
 
 @app.get("/api/huggingface/models")

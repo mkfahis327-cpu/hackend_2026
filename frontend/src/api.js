@@ -81,6 +81,97 @@ export function runCodeFilesScan({ name, files, authorized }) {
   });
 }
 
+export function fetchProjects() {
+  return request('/api/projects');
+}
+
+export function createProject({ name, files, authorized }) {
+  return request('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name, files, authorized }),
+  });
+}
+
+export function createProjectFromZip(file, name, authorized) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('name', name);
+  form.append('authorized', authorized ? 'true' : 'false');
+  return request('/api/projects/zip', { method: 'POST', body: form });
+}
+
+export function fetchProject(projectId) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}`);
+}
+
+export function fetchProjectFiles(projectId) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/files`);
+}
+
+export function fetchProjectFile(projectId, path) {
+  const params = new URLSearchParams({ path });
+  return request(`/api/projects/${encodeURIComponent(projectId)}/file?${params.toString()}`);
+}
+
+export function scanProject(projectId, authorized) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/scan`, {
+    method: 'POST',
+    body: JSON.stringify({ authorized }),
+  });
+}
+
+export function deleteProject(projectId) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+}
+
+export function fetchProjectPatches(projectId) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/patches`);
+}
+
+export function createProjectPatch(projectId, payload) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/patches`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function reviewProjectPatch(projectId, patchId, decision) {
+  return request(
+    `/api/projects/${encodeURIComponent(projectId)}/patches/${encodeURIComponent(patchId)}/${encodeURIComponent(decision)}`,
+    { method: 'POST' },
+  );
+}
+
+export function checkOpenCodeHealth() {
+  return request('/api/opencode/health');
+}
+
+export function fetchProjectOpenCodeSessions(projectId) {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/opencode-sessions`);
+}
+
+export function investigateWithOpenCode(payload) {
+  return request('/api/opencode/investigate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchOpenCodeSession(sessionId) {
+  return request(`/api/opencode/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export function fetchOpenCodePermissions(sessionId) {
+  return request(`/api/opencode/sessions/${encodeURIComponent(sessionId)}/permissions`);
+}
+
+export function respondOpenCodePermission(sessionId, permissionId, response) {
+  return request(
+    `/api/opencode/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
+    { method: 'POST', body: JSON.stringify({ response }) },
+  );
+}
+
 export function fetchScans(limit = 50, scanType = '') {
   const params = new URLSearchParams({ limit: String(limit) });
   if (scanType) params.set('scan_type', scanType);
@@ -155,6 +246,7 @@ export function analyzeSingleFinding({
   finding,
   model,
   baseUrl,
+  providerType,
   role = 'security_analyst',
   temperature = 0.2,
   maxTokens = 768,
@@ -167,11 +259,42 @@ export function analyzeSingleFinding({
       finding,
       model: model || undefined,
       base_url: baseUrl || undefined,
+      provider_type: providerType || 'ollama',
       role,
       temperature,
       max_tokens: maxTokens,
     }),
   });
+}
+
+export function fetchAiRoleAssignments() {
+  return request('/api/ai/roles');
+}
+
+export function saveAiRoleAssignment(role, assignment) {
+  return request(`/api/ai/roles/${encodeURIComponent(role)}`, {
+    method: 'POST',
+    body: JSON.stringify(assignment),
+  });
+}
+
+export function deleteAiRoleAssignment(role) {
+  return request(`/api/ai/roles/${encodeURIComponent(role)}`, { method: 'DELETE' });
+}
+
+export function runModelBenchmark(payload) {
+  return request('/api/ai/benchmarks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchModelBenchmarks(limit = 30) {
+  return request(`/api/ai/benchmarks?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export function fetchAiMetrics(limit = 100) {
+  return request(`/api/ai/metrics?limit=${encodeURIComponent(String(limit))}`);
 }
 
 export function fetchAiModels(baseUrl) {

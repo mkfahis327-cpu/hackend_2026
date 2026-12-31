@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Bot,
   CircleHelp,
+  Cpu,
   FlaskConical,
   Globe2,
   History,
@@ -22,6 +23,7 @@ const WORKSPACE_NAV = [
   { id: 'findings', label: 'Findings & CVE', icon: ListChecks, showCount: true },
   { id: 'history', label: 'History & Reports', icon: History },
   { id: 'ai', label: 'AI & HF Hub', icon: Bot },
+  { id: 'control', label: 'AI Control Center', icon: Cpu },
 ];
 
 export function Sidebar({
@@ -43,7 +45,7 @@ export function Sidebar({
         </div>
         <div>
           <b>
-            HACKEND<span>.</span>
+            SECURA<span>.</span>
           </b>
           <small>UNIFIED SECURITY SUITE</small>
         </div>
@@ -137,19 +139,12 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => {
-              setActive('ai');
+              setActive('control');
               setMenuOpen(false);
             }}
           >
             Manage models <ArrowUpRight size={13} />
           </button>
-        </div>
-        <div className="profile">
-          <div className="profile-avatar">{mode === 'simple' ? 'BG' : 'PRO'}</div>
-          <div>
-            <b>{mode === 'simple' ? 'Beginner Mode' : 'Analyst Mode'}</b>
-            <small>{mode === 'simple' ? 'Plain-English guidance' : 'Deep technical insights'}</small>
-          </div>
         </div>
       </div>
     </aside>

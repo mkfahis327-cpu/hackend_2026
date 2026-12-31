@@ -138,6 +138,87 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            file_count INTEGER NOT NULL,
+            total_bytes INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_patches (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            finding_id INTEGER,
+            file_path TEXT NOT NULL,
+            original_content TEXT NOT NULL,
+            proposed_content TEXT NOT NULL,
+            diff TEXT NOT NULL,
+            explanation TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS opencode_sessions (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_role_assignments (
+            role TEXT PRIMARY KEY,
+            provider_type TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS inference_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider_type TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            latency_ms REAL,
+            tokens_per_second REAL,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            success INTEGER NOT NULL,
+            error TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_inference_events_created ON inference_events(created_at DESC)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_benchmarks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider_type TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
     conn.commit()
 
 
@@ -614,3 +695,302 @@ def delete_custom_threat(db_id: int) -> bool:
     with _db() as conn:
         cur = conn.execute("DELETE FROM custom_threats WHERE id = ?", (db_id,))
         return cur.rowcount > 0
+
+
+def save_project_record(
+    project_id: str,
+    name: str,
+    file_count: int,
+    total_bytes: int,
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        conn.execute(
+            """
+            INSERT INTO projects (id, name, created_at, updated_at, file_count, total_bytes)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (project_id, name, now, now, file_count, total_bytes),
+        )
+    return {
+        "id": project_id,
+        "name": name,
+        "created_at": now,
+        "updated_at": now,
+        "file_count": file_count,
+        "total_bytes": total_bytes,
+    }
+
+
+def list_projects() -> list[dict[str, Any]]:
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, name, created_at, updated_at, file_count, total_bytes FROM projects ORDER BY updated_at DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_project(project_id: str) -> Optional[dict[str, Any]]:
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT id, name, created_at, updated_at, file_count, total_bytes FROM projects WHERE id = ?",
+            (project_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_project_record(project_id: str, file_count: int, total_bytes: int) -> bool:
+    now = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            "UPDATE projects SET updated_at = ?, file_count = ?, total_bytes = ? WHERE id = ?",
+            (now, file_count, total_bytes, project_id),
+        )
+    return cur.rowcount > 0
+
+
+def delete_project_record(project_id: str) -> bool:
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    return cur.rowcount > 0
+
+
+def save_opencode_session(session_id: str, project_id: str, title: str) -> dict[str, str]:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO opencode_sessions (id, project_id, title, created_at) VALUES (?, ?, ?, ?)",
+            (session_id, project_id, title[:200], created_at),
+        )
+    return {
+        "id": session_id,
+        "project_id": project_id,
+        "title": title[:200],
+        "created_at": created_at,
+    }
+
+
+def get_opencode_session(session_id: str) -> Optional[dict[str, str]]:
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT id, project_id, title, created_at FROM opencode_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_opencode_sessions(project_id: str) -> list[dict[str, str]]:
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, project_id, title, created_at
+            FROM opencode_sessions WHERE project_id = ? ORDER BY created_at DESC LIMIT 50
+            """,
+            (project_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_project_patch(
+    patch_id: str,
+    project_id: str,
+    finding_id: Optional[int],
+    file_path: str,
+    original_content: str,
+    proposed_content: str,
+    diff: str,
+    explanation: str,
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        conn.execute(
+            """
+            INSERT INTO project_patches (
+                id, project_id, finding_id, file_path, original_content,
+                proposed_content, diff, explanation, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (
+                patch_id,
+                project_id,
+                finding_id,
+                file_path,
+                original_content,
+                proposed_content,
+                diff,
+                explanation,
+                now,
+                now,
+            ),
+        )
+    return get_project_patch(patch_id) or {}
+
+
+def get_project_patch(patch_id: str) -> Optional[dict[str, Any]]:
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM project_patches WHERE id = ?", (patch_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_project_patches(project_id: str) -> list[dict[str, Any]]:
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, project_id, finding_id, file_path, diff, explanation, status, created_at, updated_at
+            FROM project_patches WHERE project_id = ? ORDER BY created_at DESC
+            """,
+            (project_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_project_patch_status(patch_id: str, expected: str, status: str) -> bool:
+    now = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            "UPDATE project_patches SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            (status, now, patch_id, expected),
+        )
+    return cur.rowcount > 0
+
+
+def list_ai_role_assignments() -> dict[str, dict[str, str]]:
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT role, provider_type, base_url, model_id FROM ai_role_assignments"
+        ).fetchall()
+    return {
+        row["role"]: {
+            "provider_type": row["provider_type"],
+            "base_url": row["base_url"],
+            "model_id": row["model_id"],
+        }
+        for row in rows
+    }
+
+
+def save_ai_role_assignment(
+    role: str,
+    provider_type: str,
+    base_url: str,
+    model_id: str,
+) -> dict[str, str]:
+    now = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        conn.execute(
+            """
+            INSERT INTO ai_role_assignments (role, provider_type, base_url, model_id, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(role) DO UPDATE SET
+                provider_type = excluded.provider_type,
+                base_url = excluded.base_url,
+                model_id = excluded.model_id,
+                updated_at = excluded.updated_at
+            """,
+            (role, provider_type, base_url, model_id, now),
+        )
+    return {
+        "role": role,
+        "provider_type": provider_type,
+        "base_url": base_url,
+        "model_id": model_id,
+    }
+
+
+def delete_ai_role_assignment(role: str) -> bool:
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM ai_role_assignments WHERE role = ?", (role,))
+    return cur.rowcount > 0
+
+
+def save_inference_event(
+    provider_type: str,
+    model_id: str,
+    purpose: str,
+    latency_ms: Optional[float],
+    tokens_per_second: Optional[float],
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+    success: bool,
+    error: str = "",
+) -> int:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO inference_events (
+                provider_type, model_id, purpose, latency_ms, tokens_per_second,
+                input_tokens, output_tokens, success, error, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                provider_type,
+                model_id,
+                purpose,
+                latency_ms,
+                tokens_per_second,
+                input_tokens,
+                output_tokens,
+                1 if success else 0,
+                error[:500],
+                created_at,
+            ),
+        )
+    return int(cur.lastrowid)
+
+
+def get_inference_metrics(limit: int = 100) -> dict[str, Any]:
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, provider_type, model_id, purpose, latency_ms, tokens_per_second,
+                   input_tokens, output_tokens, success, error, created_at
+            FROM inference_events ORDER BY id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    events = [dict(row) for row in rows]
+    for event in events:
+        event["success"] = bool(event["success"])
+    successful = [event for event in events if event["success"]]
+    latencies = [event["latency_ms"] for event in successful if event["latency_ms"] is not None]
+    throughputs = [event["tokens_per_second"] for event in successful if event["tokens_per_second"] is not None]
+    return {
+        "events": events,
+        "summary": {
+            "requests": len(events),
+            "successful": len(successful),
+            "failed": len(events) - len(successful),
+            "average_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
+            "average_tokens_per_second": round(sum(throughputs) / len(throughputs), 1) if throughputs else None,
+            "input_tokens": sum(event["input_tokens"] or 0 for event in events),
+            "output_tokens": sum(event["output_tokens"] or 0 for event in events),
+        },
+    }
+
+
+def save_model_benchmark(result: dict[str, Any]) -> dict[str, Any]:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            "INSERT INTO model_benchmarks (provider_type, model_id, result_json, created_at) VALUES (?, ?, ?, ?)",
+            (
+                result["provider_type"],
+                result["model_id"],
+                json.dumps(result),
+                created_at,
+            ),
+        )
+    return {"id": int(cur.lastrowid), "created_at": created_at, **result}
+
+
+def list_model_benchmarks(limit: int = 30) -> list[dict[str, Any]]:
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, result_json, created_at FROM model_benchmarks ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        {"id": row["id"], "created_at": row["created_at"], **json.loads(row["result_json"])}
+        for row in rows
+    ]

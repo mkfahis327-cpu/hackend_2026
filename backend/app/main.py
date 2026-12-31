@@ -1,168 +1,517 @@
+"""Unified Hackend Security API combining Website Intelligence (Web Check),
+Software ZIP / Vulnerability Lab Static Scanning, Local Ollama AI Control,
+Hugging Face Discovery, SQLite Persistence, and ReportLab PDF Export.
+"""
 from __future__ import annotations
-import ipaddress, json, os, socket, sqlite3, ssl
-from datetime import datetime, timezone
-from urllib.parse import urlparse
+
+import base64
+import os
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from pathlib import Path
+from typing import Optional
+
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
-from pydantic import BaseModel, Field, HttpUrl
-from .intelligence import collect_intelligence
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-DB_PATH = Path(os.getenv("HACKEND_DB", Path(__file__).resolve().parent.parent / "hackend.db"))
-app = FastAPI(title="Hackend Security API", version="0.1.0", description="Passive website security assessment API")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","), allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["*"])
+from .ai_service import (
+    analyze_single_finding_with_ollama,
+    check_ollama_health,
+    explain_scan_with_ollama,
+    fetch_hf_model_detail,
+    fetch_hf_models,
+    get_system_hardware,
+    run_inference_chat,
+    test_local_provider,
+)
+from .cve_service import (
+    correlate_findings_to_cwe,
+    query_osv_dependencies,
+    search_nvd_cves,
+)
+from .database import (
+    delete_custom_threat,
+    delete_scan,
+    get_scan,
+    list_custom_threats,
+    list_findings,
+    list_scans,
+    save_custom_threat,
+    save_scan,
+    update_finding_ai,
+    update_finding_status,
+    update_scan_ai,
+)
+from .intelligence import perform_website_scan
+from .intelligence import validate_public_target as _validate_public_target
+from .models import (
+    AnalyzeFindingRequest,
+    CodeScanRequest,
+    CustomThreatCreate,
+    CveQueryRequest,
+    ExplainRequest,
+    FindingStatusUpdate,
+    InferenceChatRequest,
+    OsvCheckRequest,
+    ProviderTestRequest,
+    ScanRequest,
+    SoftwareJsonScanRequest,
+    summarize_findings,
+)
+from .reports import build_json_report, build_markdown_report, build_pdf_report
+from .software_scanner import (
+    MAX_ARCHIVE_BYTES,
+    VULNERABILITY_LAB_TARGETS,
+    scan_code_text,
+    scan_software_archive,
+)
+from .threat_lab import WEBSITE_THREAT_MODULES, build_threat_proof_lookup
 
-class ScanRequest(BaseModel):
-    url: HttpUrl
-    authorized: bool = Field(description="Confirms the caller owns or is authorized to assess this target")
 
-class ExplainRequest(BaseModel):
-    scan_id: int = Field(gt=0)
+app = FastAPI(
+    title="Hackend Unified Security API",
+    version="1.0.0",
+    description="Unified Website Intelligence, Static Software & Lab Scanner, Local Ollama AI, and PDF Reporting API.",
+)
 
-def db():
-    conn = sqlite3.connect(DB_PATH); conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, created_at TEXT NOT NULL, result_json TEXT NOT NULL)")
-    return conn
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000",
+    ).split(","),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
 
 def validate_public_target(url: str):
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise HTTPException(400, "Only valid HTTP/HTTPS URLs are accepted")
-    host = parsed.hostname.lower()
-    if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
-        raise HTTPException(400, "Private and local targets are not allowed by this hosted scanner")
+    """SSRF target guard returning HTTP 400 on invalid, local, or private targets."""
     try:
-        addresses = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-        for item in addresses:
-            ip = ipaddress.ip_address(item[4][0].split("%")[0])
-            if not ip.is_global:
-                raise HTTPException(400, "Target resolves to a non-public IP address")
-    except socket.gaierror:
-        raise HTTPException(400, "Target hostname could not be resolved")
-    return parsed
+        return _validate_public_target(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-async def perform_scan(url: str):
-    parsed = validate_public_target(url)
-    timeout = httpx.Timeout(12.0, connect=5.0)
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, max_redirects=0, headers={"User-Agent":"Hackend-Security-Assessment/0.1"}) as client:
-            response = await client.get(url)
-    except httpx.HTTPError as exc:
-        raise HTTPException(502, f"Unable to fetch target: {type(exc).__name__}")
-    headers = {k.lower():v for k,v in response.headers.items()}
-    findings=[]
-    def add(title, category, severity, asset, detail, fix):
-        findings.append({"id":len(findings)+1,"title":title,"category":category,"severity":severity,"asset":asset,"detail":detail,"fix":fix,"status":"Open"})
-    checks = [
-      ("content-security-policy","Missing Content-Security-Policy","Security Headers","Medium","A CSP header was not observed in the final response.","Define a restrictive Content-Security-Policy and migrate inline scripts to nonces or hashes."),
-      ("strict-transport-security","Missing Strict-Transport-Security","Transport Security","Medium","HSTS was not observed. This check is relevant to HTTPS responses.","For HTTPS sites, configure Strict-Transport-Security after confirming all subdomains support HTTPS."),
-      ("x-content-type-options","Missing X-Content-Type-Options","Security Headers","Low","The response does not set X-Content-Type-Options.","Set X-Content-Type-Options: nosniff."),
-      ("referrer-policy","Missing Referrer-Policy","Privacy Headers","Low","No Referrer-Policy header was observed.","Set an appropriate Referrer-Policy such as strict-origin-when-cross-origin."),
-      ("permissions-policy","Missing Permissions-Policy","Browser Hardening","Info","No Permissions-Policy header was observed.","Restrict browser features such as camera, microphone and geolocation when not needed.")]
-    for key,title,cat,sev,detail,fix in checks:
-        if key not in headers and not (key=="strict-transport-security" and parsed.scheme!="https"):
-            add(title,cat,sev,parsed.hostname,detail,fix)
-    server=headers.get("server")
-    if server: add("Server header reveals software","Information Disclosure","Info","Server response header",f"The server header discloses: {server[:120]}","Consider minimizing server-identifying response headers.")
-    powered=headers.get("x-powered-by")
-    if powered: add("X-Powered-By header exposed","Information Disclosure","Low","X-Powered-By",f"The response exposes: {powered[:120]}","Remove the X-Powered-By header where possible.")
-    cookie_headers=response.headers.get_list("set-cookie")
-    for cookie in cookie_headers:
-        name=cookie.split("=",1)[0][:80]
-        if "secure" not in cookie.lower(): add("Cookie missing Secure attribute","Cookie Security","Low",name,"A Set-Cookie response did not include the Secure attribute.","Set Secure on cookies transmitted over HTTPS.")
-        if "httponly" not in cookie.lower(): add("Cookie missing HttpOnly attribute","Cookie Security","Low",name,"A Set-Cookie response did not include HttpOnly.","Set HttpOnly on session cookies that do not need JavaScript access.")
-    if response.url.scheme!="https": add("Website does not use HTTPS","Transport Security","High",str(response.url),"The final page URL uses unencrypted HTTP.","Configure HTTPS and redirect HTTP requests to HTTPS.")
-    summary={"total":len(findings),"critical":0,"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
-    try:
-        intelligence=await collect_intelligence(url,response)
-    except Exception as exc:
-        intelligence={"collection_error":type(exc).__name__,"limitations":["Some enrichment modules could not complete; the base HTTP assessment is still available."]}
-    def add_intel(title, category, severity, asset, detail, fix):
-        findings.append({"id":len(findings)+1,"title":title,"category":category,"severity":severity,"asset":asset,"detail":detail,"fix":fix,"status":"Open"})
-    tls=intelligence.get("ssl_certificate") or {}
-    if tls.get("days_until_expiry") is not None and tls["days_until_expiry"] < 21:
-        add_intel("TLS certificate expires soon","TLS / SSL","High" if tls["days_until_expiry"] < 7 else "Medium",host,f"Certificate expires in {tls['days_until_expiry']} days.","Renew the certificate and verify automated renewal.")
-    if tls.get("error"):
-        add_intel("TLS certificate details unavailable","TLS / SSL","Info",host,"A verified TLS certificate handshake could not be completed by this scanner.","Check certificate validity, hostname coverage, and TLS reachability.")
-    dns_records=intelligence.get("dns_records",{}).get("records",{})
-    if dns_records and not dns_records.get("DS"):
-        add_intel("DNSSEC delegation record not observed","DNS Security","Low",host,"No DS record was returned for the queried domain.","Consider enabling DNSSEC with your DNS provider and registrar.")
-    email=intelligence.get("email_security",{})
-    if email.get("mx") and not email.get("spf"):
-        add_intel("SPF policy not observed","Email Security","Medium",host,"MX records exist but no SPF TXT policy was observed.","Publish an SPF policy matching your authorized mail senders.")
-    if email.get("mx") and not email.get("dmarc"):
-        add_intel("DMARC policy not observed","Email Security","Medium",host,"No DMARC record was observed at _dmarc.","Publish a DMARC policy, initially with monitoring if appropriate.")
-    if intelligence.get("mixed_content"):
-        add_intel("Mixed-content resources observed","Web Privacy","Medium",host,f"{len(intelligence['mixed_content'])} HTTP resource(s) were referenced by an HTTPS page.","Serve all page resources over HTTPS.")
-    if intelligence.get("external_scripts_without_sri"):
-        add_intel("External scripts without Subresource Integrity","Web Privacy","Low",host,f"{len(intelligence['external_scripts_without_sri'])} external script(s) had no integrity attribute.","Use Subresource Integrity for externally hosted scripts where supported.")
-    summary={"total":len(findings),"critical":sum(x["severity"]=="Critical" for x in findings),"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
-    return {"target":url,"final_url":str(response.url),"status_code":response.status_code,"server_ip":intelligence.get("ip_info",{}).get("addresses",[None])[0],"content_type":headers.get("content-type","unknown"),"headers_count":len(headers),"findings":findings,"summary":summary,"checks":{"https":response.url.scheme=="https","csp":"content-security-policy" in headers,"hsts":"strict-transport-security" in headers,"x_frame":"x-frame-options" in headers or "frame-ancestors" in headers.get("content-security-policy","")},"intelligence":intelligence,"disclaimer":"Passive checks only. A clean result does not prove that a website is secure."}
+
+@app.get("/")
+def root():
+    return {
+        "service": "Hackend Unified Security API",
+        "version": "1.0.0",
+        "docs": "/docs",
+        "health": "/api/health",
+    }
+
 
 @app.get("/api/health")
 async def health():
-    model=os.getenv("OLLAMA_MODEL","llama3.2:3b")
-    try:
-        async with httpx.AsyncClient(timeout=2) as c:
-            r=await c.get(os.getenv("OLLAMA_URL","http://localhost:11434")+"/api/tags"); r.raise_for_status(); names=[m.get("name") for m in r.json().get("models",[])]; available=True
-            if model not in names and names: model=names[0]
-    except Exception: available=False
-    return {"status":"ok","service":"Hackend API","ollama":{"available":available,"model":model if available else "Ollama offline"}}
+    ollama = await check_ollama_health()
+    return {
+        "status": "ok",
+        "service": "Hackend Unified Security API",
+        "system": get_system_hardware(),
+        "ollama": {
+            "available": ollama["available"],
+            "model": ollama["model"],
+            "models": ollama["models"],
+            "base_url": ollama["base_url"],
+        },
+    }
+
+
+@app.get("/api/system/compatibility")
+def system_compatibility():
+    hw = get_system_hardware()
+    return {"system": hw}
+
 
 @app.post("/api/scan")
-async def scan(req: ScanRequest):
+async def scan_website(req: ScanRequest):
     if not req.authorized:
-        raise HTTPException(403, "Confirm that you own or are authorized to assess this target")
-    result=await perform_scan(str(req.url)); created=datetime.now(timezone.utc).isoformat()
-    with db() as conn:
-        cur=conn.execute("INSERT INTO scans(target,created_at,result_json) VALUES(?,?,?)",(result["target"],created,json.dumps(result)))
-        scan_id=cur.lastrowid
-    return {"id":scan_id,"created_at":created,**result}
+        raise HTTPException(403, "Confirm that you own or are authorized to assess this target.")
+    url = str(req.url)
+    validate_public_target(url)
+    try:
+        result = await perform_website_scan(url, include_external_osint=req.include_external_osint)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Unable to fetch target: {type(exc).__name__}") from exc
+
+    summary = summarize_findings(result["findings"])
+    result["summary"] = summary
+    scan_id, created_at, persisted_findings = save_scan(
+        scan_type="website",
+        target=result["target"],
+        summary=summary,
+        result=result,
+        findings=result["findings"],
+    )
+    return {
+        **result,
+        "id": scan_id,
+        "created_at": created_at,
+        "findings": persisted_findings,
+    }
+
+
+def _parse_multipart_stdlib(content_type: str, body: bytes) -> tuple[str, bytes, bool]:
+    """Parse multipart/form-data cleanly using stdlib when python-multipart is absent."""
+    raw_msg = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + body
+    msg = BytesParser(policy=email_policy).parsebytes(raw_msg)
+    if not msg.is_multipart():
+        raise HTTPException(400, "Invalid multipart upload payload.")
+    filename = "upload.zip"
+    data = b""
+    authorized = False
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if name == "file":
+            filename = Path(part.get_filename() or "upload.zip").name
+            payload = part.get_payload(decode=True)
+            data = payload if isinstance(payload, bytes) else b""
+        elif name == "authorized":
+            val = part.get_content() if hasattr(part, "get_content") else part.get_payload()
+            authorized = str(val).strip().lower() in {"true", "1", "yes", "on"}
+    return filename, data, authorized
+
+
+@app.post("/api/software-scans")
+async def create_software_scan(request: Request):
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        raw_json = await request.json()
+        payload = SoftwareJsonScanRequest.model_validate(raw_json)
+        authorized = payload.authorized
+        filename = Path(payload.filename).name
+        try:
+            data = base64.b64decode(payload.content_base64, validate=True)
+        except Exception as exc:
+            raise HTTPException(400, "Invalid base64 ZIP content.") from exc
+    elif "multipart/form-data" in content_type:
+        body = await request.body()
+        if len(body) > MAX_ARCHIVE_BYTES + 1024 * 1024:
+            raise HTTPException(400, "Archive exceeds the 20 MB upload limit.")
+        filename, data, authorized = _parse_multipart_stdlib(request.headers.get("content-type", ""), body)
+    else:
+        raise HTTPException(415, "Submit multipart/form-data or application/json.")
+
+    if not authorized:
+        raise HTTPException(403, "Confirm that you own or are authorized to inspect this software.")
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(400, "Upload a .zip source-code archive. Executables are not run or analyzed.")
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise HTTPException(400, "Archive exceeds the 20 MB upload limit.")
+    try:
+        result = scan_software_archive(filename, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    summary = summarize_findings(result["findings"])
+    result["summary"] = summary
+    scan_id, created_at, persisted_findings = save_scan(
+        scan_type="software",
+        target=filename,
+        summary=summary,
+        result=result,
+        findings=result["findings"],
+    )
+    return {
+        **result,
+        "id": scan_id,
+        "created_at": created_at,
+        "findings": persisted_findings,
+    }
+
+
+@app.get("/api/lab/targets")
+def get_lab_targets():
+    return {"targets": VULNERABILITY_LAB_TARGETS}
+
+
+@app.get("/api/lab/threats")
+def get_lab_threats():
+    custom = list_custom_threats()
+    return {
+        "threats": [*WEBSITE_THREAT_MODULES, *custom],
+        "rule_to_threat": build_threat_proof_lookup(),
+    }
+
+
+@app.post("/api/lab/threats")
+def add_lab_threat(req: CustomThreatCreate):
+    created = save_custom_threat(req.model_dump())
+    return created
+
+
+@app.delete("/api/lab/threats/{db_id}")
+def remove_lab_threat(db_id: int):
+    if not delete_custom_threat(db_id):
+        raise HTTPException(404, "Custom threat not found")
+    return {"deleted": True, "id": db_id}
+
+
+@app.get("/api/cve/correlate")
+def cve_correlate(scan_id: Optional[int] = Query(default=None, gt=0)):
+    if scan_id is not None:
+        scan = get_scan(scan_id)
+        if not scan:
+            raise HTTPException(404, "Scan not found")
+        return correlate_findings_to_cwe(scan.get("findings") or [], scan=scan)
+    findings = list_findings(limit=200)
+    return correlate_findings_to_cwe(findings, scan=None)
+
+
+@app.post("/api/cve/search")
+async def cve_search(req: CveQueryRequest):
+    try:
+        return await search_nvd_cves(req.query, limit=req.limit)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"NIST NVD CVE API unreachable: {type(exc).__name__}") from exc
+
+
+@app.post("/api/cve/osv")
+async def cve_osv_check(req: OsvCheckRequest):
+    try:
+        return await query_osv_dependencies([p.model_dump() for p in req.packages])
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"OSV.dev API unreachable: {type(exc).__name__}") from exc
+
+
+@app.post("/api/scans/code")
+def scan_code_snippet(req: CodeScanRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Confirm authorization before inspecting code snippets.")
+    findings = scan_code_text(req.filename, req.code, source_label="Lab static scanner")
+    summary = summarize_findings(findings)
+    result = {
+        "scan_type": "lab",
+        "target": req.name,
+        "target_id": req.target_id,
+        "filename": req.filename,
+        "summary": summary,
+        "findings": findings,
+        "limitations": [
+            "Deterministic pattern rules only. Snippets are never executed.",
+        ],
+    }
+    scan_id, created_at, persisted_findings = save_scan(
+        scan_type="lab",
+        target=f"{req.name} ({req.filename})",
+        summary=summary,
+        result=result,
+        findings=findings,
+    )
+    return {
+        **result,
+        "id": scan_id,
+        "created_at": created_at,
+        "findings": persisted_findings,
+    }
+
 
 @app.get("/api/scans")
-def scans():
-    with db() as conn: rows=conn.execute("SELECT id,target,created_at,result_json FROM scans ORDER BY id DESC LIMIT 50").fetchall()
-    items=[]
-    for row in rows:
-        data=json.loads(row["result_json"]); items.append({"id":row["id"],"target":row["target"],"created_at":row["created_at"],"summary":data.get("summary",{})})
-    return {"items":items}
+def get_scan_history(
+    limit: int = Query(default=50, ge=1, le=200),
+    scan_type: Optional[str] = Query(default=None),
+):
+    items = list_scans(limit=limit, scan_type=scan_type)
+    return {"items": items}
+
+
+@app.get("/api/scans/{scan_id}")
+def get_scan_detail(scan_id: int):
+    record = get_scan(scan_id)
+    if not record:
+        raise HTTPException(404, "Scan not found")
+    return record
+
+
+@app.delete("/api/scans/{scan_id}")
+def remove_scan(scan_id: int):
+    if not delete_scan(scan_id):
+        raise HTTPException(404, "Scan not found")
+    return {"deleted": True, "id": scan_id}
+
+
+@app.get("/api/findings")
+def get_findings(
+    scan_id: Optional[int] = Query(default=None),
+    severity: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    source: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+):
+    items = list_findings(
+        scan_id=scan_id,
+        severity=severity,
+        status=status,
+        source=source,
+        search=search,
+        limit=limit,
+    )
+    return {"items": items}
+
+
+@app.patch("/api/findings/{finding_id}")
+def patch_finding_status(finding_id: int, req: FindingStatusUpdate):
+    updated = update_finding_status(finding_id, req.status)
+    if not updated:
+        raise HTTPException(404, "Finding not found")
+    return updated
+
+
+@app.get("/api/ai/models")
+async def get_local_models(base_url: Optional[str] = Query(default=None)):
+    try:
+        info = await check_ollama_health(base_url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return info
+
+
+@app.post("/api/ai/providers/test")
+async def test_ai_provider(req: ProviderTestRequest):
+    try:
+        return await test_local_provider(
+            provider_type=req.provider_type,
+            base_url=req.base_url,
+            model_id=req.model_id,
+            api_key=req.api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/ai/chat")
+async def ai_chat(req: InferenceChatRequest):
+    try:
+        return await run_inference_chat(
+            provider_type=req.provider_type,
+            base_url=req.base_url,
+            model_id=req.model_id,
+            messages=[{"role": m.role, "content": m.content} for m in req.messages],
+            api_key=req.api_key,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, f"Local AI provider unavailable: {type(exc).__name__}") from exc
+
 
 @app.post("/api/ai/explain")
 async def explain(req: ExplainRequest):
-    with db() as conn: row=conn.execute("SELECT result_json FROM scans WHERE id=?",(req.scan_id,)).fetchone()
-    if not row: raise HTTPException(404,"Scan not found")
-    result=json.loads(row["result_json"]); base=os.getenv("OLLAMA_URL","http://localhost:11434"); model=os.getenv("OLLAMA_MODEL","llama3.2:3b")
-    prompt="Explain these passive website security findings for a developer. Prioritize fixes, distinguish observations from confirmed vulnerabilities, and do not invent evidence.\\n"+json.dumps(result["findings"])
+    record = get_scan(req.scan_id)
+    if not record:
+        raise HTTPException(404, "Scan not found")
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
-            r=await client.post(base+"/api/generate",json={"model":model,"prompt":prompt,"stream":False}); r.raise_for_status(); answer=r.json().get("response","")
-        return {"model":model,"explanation":answer}
-    except httpx.HTTPError: raise HTTPException(503,"Ollama is unavailable. Start Ollama and pull a local model first.")
+        res = await explain_scan_with_ollama(
+            record,
+            model=req.model,
+            base_url=req.base_url,
+            mode=req.mode,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+        )
+        update_scan_ai(req.scan_id, res["explanation"], res["model"])
+        return res
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Ollama is unavailable. Start Ollama and pull a local model first.") from exc
+
+
+@app.post("/api/ai/analyze-finding")
+async def analyze_finding(req: AnalyzeFindingRequest):
+    try:
+        res = await analyze_single_finding_with_ollama(
+            req.finding,
+            model=req.model,
+            base_url=req.base_url,
+            role=req.role,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+        )
+        if req.finding_id:
+            update_finding_ai(req.finding_id, res)
+        return res
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Ollama is unavailable. Start Ollama and pull a local model first.") from exc
+
+
+@app.get("/api/huggingface/models")
+async def huggingface_models(
+    search: str = Query(default="qwen2.5-coder", max_length=120),
+    author: str = Query(default="", max_length=80),
+    pipeline_tag: str = Query(default="text-generation", max_length=60),
+    sort: str = Query(default="downloads", max_length=40),
+    limit: int = Query(default=18, ge=1, le=48),
+    gguf: bool = Query(default=True),
+):
+    try:
+        return await fetch_hf_models(
+            search=search,
+            author=author,
+            pipeline_tag=pipeline_tag,
+            sort=sort,
+            limit=limit,
+            gguf_only=gguf,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Hugging Face Hub API unreachable: {type(exc).__name__}") from exc
+
+
+@app.get("/api/huggingface/models/{model_id:path}")
+async def huggingface_model_detail(model_id: str):
+    try:
+        return await fetch_hf_model_detail(model_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Hugging Face Hub request failed: {type(exc).__name__}") from exc
+
 
 @app.get("/api/reports/{scan_id}.pdf")
-def report(scan_id:int):
-    with db() as conn: row=conn.execute("SELECT target,created_at,result_json FROM scans WHERE id=?",(scan_id,)).fetchone()
-    if not row: raise HTTPException(404,"Scan not found")
-    from io import BytesIO
-    from reportlab.lib.pagesizes import A4
-    from reportlab.pdfgen import canvas
-    data=json.loads(row["result_json"]); buff=BytesIO(); pdf=canvas.Canvas(buff,pagesize=A4); w,h=A4; y=h-48
-    pdf.setTitle("Hackend Security Assessment")
-    pdf.setFont("Helvetica-Bold",18); pdf.drawString(42,y,"HACKEND | Security Assessment"); y-=30
-    pdf.setFont("Helvetica",10); pdf.drawString(42,y,"Target: "+row["target"][:95]); y-=16; pdf.drawString(42,y,"Generated: "+row["created_at"]); y-=24
-    pdf.setFont("Helvetica-Bold",12); pdf.drawString(42,y,"Summary"); y-=18; pdf.setFont("Helvetica",10)
-    for k,v in data["summary"].items(): pdf.drawString(48,y,f"{k.title()}: {v}"); y-=14
-    y-=12; pdf.setFont("Helvetica-Bold",12); pdf.drawString(42,y,"Findings"); y-=20
-    for f in data["findings"]:
-        if y<100: pdf.showPage(); y=h-48
-        pdf.setFont("Helvetica-Bold",10); pdf.drawString(42,y,f"[{f['severity']}] {f['title'][:85]}"); y-=14
-        pdf.setFont("Helvetica",9)
-        for line in (f["detail"][:180],"Recommendation: "+f["fix"][:180]): pdf.drawString(48,y,line[:115]); y-=13
-        y-=8
-    pdf.setFont("Helvetica-Oblique",8); pdf.drawString(42,35,"Passive assessment only. Findings require manual validation; no scan guarantees security.")
-    pdf.save(); return Response(buff.getvalue(),media_type="application/pdf",headers={"Content-Disposition":f"attachment; filename=hackend-scan-{scan_id}.pdf"})
+def export_pdf(scan_id: int):
+    record = get_scan(scan_id)
+    if not record:
+        raise HTTPException(404, "Scan not found")
+    pdf_bytes = build_pdf_report(record)
+    return Response(
+        pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=hackend-scan-{scan_id}.pdf"},
+    )
 
-@app.get("/")
-def root(): return {"service":"Hackend Security API","docs":"/docs","health":"/api/health"}
+
+@app.get("/api/reports/{scan_id}.json")
+def export_json(scan_id: int):
+    record = get_scan(scan_id)
+    if not record:
+        raise HTTPException(404, "Scan not found")
+    payload = build_json_report(record)
+    return JSONResponse(
+        payload,
+        headers={"Content-Disposition": f"attachment; filename=hackend-scan-{scan_id}.json"},
+    )
+
+
+@app.get("/api/reports/{scan_id}.md")
+def export_markdown(scan_id: int):
+    record = get_scan(scan_id)
+    if not record:
+        raise HTTPException(404, "Scan not found")
+    md = build_markdown_report(record)
+    return PlainTextResponse(
+        md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=hackend-scan-{scan_id}.md"},
+    )

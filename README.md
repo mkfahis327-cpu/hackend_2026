@@ -1,59 +1,50 @@
-# Hackend 2026
+# Hackend 2026 — Unified Security Operations Platform
 
-AI-assisted website security assessment dashboard inspired by the information architecture of [Web Check](https://github.com/Lissy93/web-check), built with React 19 + Vite and FastAPI.
+Unified defensive security assessment platform combining:
+1. **Hackend 2026** — SSRF-safe FastAPI backend, SQLite persistence, ReportLab PDF export, and React 19 dashboard.
+2. **Web Check** — Modular passive website intelligence (HTTP security headers, CSP & HSTS preload evaluation, 30+ passive WAF signatures, cookie flag audits, TLS certificate inspection, DNS/DNSSEC/CAA records, email posture MX/SPF/DMARC, mixed content, SRI, `security.txt`, and optional RDAP WHOIS / Certificate Transparency OSINT).
+3. **Hackend_26** — Bounded in-memory ZIP software package scanner (detecting leaked secrets, private keys, unsafe deserialization, and dependency manifests without code execution).
+4. **VulnAI** — Local AI Control Center (Ollama / Magnitude / OpenAI-compatible loopback provider probing, inference latency/tok-s telemetry), interactive Vulnerability Lab, Findings triage register, and Hugging Face Hub model discovery.
 
-## Stack
-- Frontend: React 19, Vite, Lucide React
-- Backend: Python, FastAPI, HTTPX, Pydantic, SQLite
-- AI: Ollama (optional, local-only explanations)
-- Reports: ReportLab PDF
-- Tests: Pytest
+## Technology Stack
 
-## Run locally
+| Layer | Technology | Purpose |
+|---|---|---|
+| Frontend | React 19 + Vite | Security operations dashboard |
+| UI | Lucide React | Icons and risk visualizations |
+| Backend | Python + FastAPI | Unified scanner & AI REST API |
+| Database | SQLite | Scan history and normalized findings register |
+| HTTP | HTTPX | Async SSRF-guarded website requests, OSINT, HF Hub & Ollama |
+| Validation | Pydantic | Input and output schema validation |
+| AI | Ollama | Local explanations, remediation fixes & structured JSON hypotheses |
+| Reports | ReportLab | Multi-page PDF export (+ Markdown & JSON) |
+| Testing | Pytest | Automated backend test suite |
+
+## Run Locally
 
 ### Backend
-```bash
+```powershell
 cd backend
-python -m venv .venv
-# Windows: .venv\\Scripts\\activate
-# Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1   # or: python -m venv .venv && pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
 ### Frontend
-```bash
+```powershell
 cd frontend
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The API runs at http://localhost:8000.
+Open `http://localhost:5173`. API docs live at `http://localhost:8000/docs`.
 
-## Safety
-Only assess websites you own or have explicit permission to test. The initial scanner performs passive HTTP/DNS/TLS/header checks and does not exploit vulnerabilities, brute-force, or run intrusive port scans. Public deployments should add authentication, strict egress controls, rate limits and domain ownership verification.
+### Tests & Build
+```powershell
+cd backend
+pytest -q
+cd ../frontend
+npm run build
+```
 
-
-## Current assessment features
-
-- URL-based passive website assessment with an explicit authorization confirmation.
-- Security-header, cookie-attribute, HTTPS and server-disclosure observations.
-- Web Check-inspired website intelligence summary (HTTP response metadata and key header checks).
-- Severity-grouped findings, scan history, local Ollama explanations and PDF export.
-- API documentation at `/docs`.
-
-The current implementation is an MVP, not a full replacement for Web Check. It does not yet perform active port scanning, crawling, DNS record enumeration, certificate-chain analysis, traceroute, or technology fingerprinting. These should be added as separate, carefully scoped modules with authorization and network-safety controls.
-
-
-## Web Check-inspired inspection coverage
-
-The passive assessment now includes modular results for:
-
-- **Network and domain:** resolved public IP addresses, A/AAAA/CNAME/MX/NS/TXT/CAA/DS DNS records, and DNSSEC/CAA observations.
-- **TLS and transport:** certificate subject/issuer, validity dates, expiry window, negotiated TLS version and cipher, redirect chain, HTTPS and response headers.
-- **Website surface:** robots.txt, sitemap URLs, security.txt, same-host linked pages, page title and metadata, Open Graph/Twitter tags.
-- **Technology and privacy:** conservative HTML/header technology fingerprints, third-party script hostnames, mixed-content references, and external scripts without Subresource Integrity.
-- **Email posture:** MX, SPF and DMARC observations.
-- **Security reporting:** severity observations, local Ollama explanations, SQLite scan history and PDF export.
-
-Install `dnspython` through the backend requirements to enable DNS enrichment. Checks that depend on external commercial APIs, browser automation, or intrusive network probing are intentionally not simulated. Port scanning, traceroute, vulnerability exploitation, authenticated crawling, global reputation lookups, and Lighthouse audits are not currently implemented. The application should be deployed behind authentication, rate limiting, and network egress controls before exposing it to other users.
+## Safety & Authorization
+Only assess targets or source archives you own or have explicit permission to inspect. Website scanning enforces public-IP SSRF checks, ZIP inspection operates strictly in memory without executing uploaded files, and local AI endpoints are restricted to loopback addresses.

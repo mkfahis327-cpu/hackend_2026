@@ -45,6 +45,29 @@ class CodeFilesScanRequest(BaseModel):
     authorized: bool = Field(default=False)
 
 
+class ProjectFileItem(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=240)
+    code: str = Field(..., min_length=1, max_length=1_000_000)
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    files: list[ProjectFileItem] = Field(..., min_length=1, max_length=50)
+    authorized: bool = False
+
+
+class ProjectScanRequest(BaseModel):
+    authorized: bool = False
+
+
+class ProjectPatchRequest(BaseModel):
+    file_path: str = Field(..., min_length=1, max_length=240)
+    original_content: str = Field(..., max_length=1_000_000)
+    proposed_content: str = Field(..., max_length=1_000_000)
+    explanation: str = Field(..., min_length=1, max_length=2000)
+    finding_id: Optional[int] = Field(default=None, gt=0)
+
+
 class SoftwareJsonScanRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=240)
     content_base64: str = Field(..., min_length=1)
@@ -79,6 +102,7 @@ class AnalyzeFindingRequest(BaseModel):
     evidence: Optional[dict[str, Any]] = None
     model: Optional[str] = Field(default=None, max_length=200)
     base_url: Optional[str] = Field(default=None, max_length=300)
+    provider_type: Literal["ollama", "magnitude", "custom"] = "ollama"
     role: Literal["security_analyst", "code_reviewer", "report_writer", "second_opinion"] = "security_analyst"
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=768, ge=64, le=4096)
@@ -108,6 +132,35 @@ class InferenceChatRequest(BaseModel):
     api_key: Optional[str] = Field(default=None, max_length=500)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=512, ge=16, le=4096)
+
+
+class ModelBenchmarkRequest(BaseModel):
+    provider_type: Literal["ollama", "magnitude", "custom"]
+    base_url: str = Field(..., min_length=4, max_length=300)
+    model_id: str = Field(..., min_length=1, max_length=200)
+
+
+class AiRoleAssignmentRequest(BaseModel):
+    provider_type: Literal["ollama", "magnitude", "custom"]
+    base_url: str = Field(..., min_length=4, max_length=300)
+    model_id: str = Field(..., min_length=1, max_length=200)
+
+
+class OpenCodeInvestigationRequest(BaseModel):
+    project_id: str = Field(..., min_length=8, max_length=40)
+    finding_title: str = Field(..., min_length=1, max_length=300)
+    rule_id: str = Field(default="", max_length=100)
+    severity: str = Field(default="Info", max_length=30)
+    file_path: str = Field(default="", max_length=240)
+    line_number: Optional[int] = Field(default=None, ge=1)
+    evidence: str = Field(default="", max_length=8000)
+    explanation: str = Field(default="", max_length=4000)
+    recommended_fix: str = Field(default="", max_length=4000)
+    authorized: bool = False
+
+
+class OpenCodePermissionReply(BaseModel):
+    response: Literal["once", "reject"]
 
 
 class CveQueryRequest(BaseModel):

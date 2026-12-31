@@ -15,6 +15,7 @@ export function FindingModal({
   onVerifyFix,
   activeModel,
   ollamaUrl,
+  roleAssignments = {},
 }) {
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -30,17 +31,20 @@ export function FindingModal({
 
   if (!finding) return null;
   const isPotential = finding.assessment_status === 'potential_vulnerability';
+  const isStaticCodeFinding = isPotential && String(finding.source || '').toLowerCase().includes('static');
 
   async function runAi(role) {
     setErr('');
     setBusy(role);
     try {
+      const assignment = roleAssignments[role];
       const res = await analyzeSingleFinding({
         scanId: finding.scan_id,
         findingId: finding.id > 0 ? finding.id : undefined,
         finding,
-        model: activeModel || undefined,
-        baseUrl: ollamaUrl || undefined,
+        model: assignment?.model_id || activeModel || undefined,
+        baseUrl: assignment?.base_url || ollamaUrl || undefined,
+        providerType: assignment?.provider_type || 'ollama',
         role,
       });
       if (role === 'second_opinion') {
@@ -169,8 +173,19 @@ export function FindingModal({
                 onClick={() => runAi('security_analyst')}
               >
                 {busy === 'security_analyst' ? <RefreshCw size={13} className="spin" /> : <Sparkles size={13} />}
-                Explain with Ollama
+                {roleAssignments.security_analyst ? 'Explain with assigned model' : 'Explain with Ollama'}
               </button>
+              {isStaticCodeFinding && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={!!busy}
+                  onClick={() => runAi('code_reviewer')}
+                >
+                  {busy === 'code_reviewer' ? <RefreshCw size={13} className="spin" /> : <ShieldAlert size={13} />}
+                  Review code
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-outline btn-sm"

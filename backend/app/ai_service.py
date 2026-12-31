@@ -277,6 +277,7 @@ async def explain_scan_with_ollama(
     scan_record: dict[str, Any],
     model: Optional[str] = None,
     base_url: Optional[str] = None,
+    provider_type: str = "ollama",
     mode: str = "simple",
     temperature: float = 0.2,
     max_tokens: int = 1024,
@@ -286,7 +287,7 @@ async def explain_scan_with_ollama(
     resolved_model = (model or default_ollama_model()).strip()
 
     # Check if requested model exists or auto-fallback when unspecified
-    if not model:
+    if not model and provider_type == "ollama":
         health = await check_ollama_health(resolved_url)
         if health.get("available") and health.get("model"):
             resolved_model = health["model"]
@@ -311,7 +312,7 @@ async def explain_scan_with_ollama(
         f"FINDINGS: {json.dumps(scan_record.get('findings', []))[:14000]}"
     )
     res = await run_inference_chat(
-        provider_type="ollama",
+        provider_type=provider_type,
         base_url=resolved_url,
         model_id=resolved_model,
         messages=[
@@ -395,6 +396,7 @@ async def analyze_single_finding_with_ollama(
     finding: dict[str, Any],
     model: Optional[str] = None,
     base_url: Optional[str] = None,
+    provider_type: str = "ollama",
     role: str = "security_analyst",
     temperature: float = 0.2,
     max_tokens: int = 768,
@@ -402,16 +404,18 @@ async def analyze_single_finding_with_ollama(
     """Generate a structured JSON hypothesis for a single finding (used by Security Lab & Second Opinion)."""
     resolved_url = validate_loopback_url(base_url or default_ollama_url())
     resolved_model = (model or default_ollama_model()).strip()
-    if not model:
+    if not model and provider_type == "ollama":
         health = await check_ollama_health(resolved_url)
         if health.get("available") and health.get("model"):
             resolved_model = health["model"]
 
-    role_note = (
-        "Provide an independent second-opinion review of this security observation."
-        if role == "second_opinion"
-        else "Analyze this confirmed scanner finding and explain its risk and remediation."
-    )
+    role_notes = {
+        "security_analyst": "Analyze this scanner finding and explain its risk, evidence, and remediation.",
+        "code_reviewer": "Review the supplied code evidence for correctness and explain any context that could change the finding.",
+        "report_writer": "Write a concise, evidence-grounded remediation summary suitable for a security report.",
+        "second_opinion": "Provide an independent second-opinion review of this security observation.",
+    }
+    role_note = role_notes.get(role, role_notes["security_analyst"])
     prompt = (
         f"{role_note} Reply ONLY with JSON matching:\n"
         '{"what_detected":"...","why_it_matters":"...","summary":"...","severity":"Critical|High|Medium|Low|Info","risk_hypothesis":"...","remediation_steps":["..."],"confidence":"High|Medium|Low"}\n'
@@ -423,7 +427,7 @@ async def analyze_single_finding_with_ollama(
         f"Evidence: {finding.get('evidence', '')}"
     )
     res = await run_inference_chat(
-        provider_type="ollama",
+        provider_type=provider_type,
         base_url=resolved_url,
         model_id=resolved_model,
         messages=[

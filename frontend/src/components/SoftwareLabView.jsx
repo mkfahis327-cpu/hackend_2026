@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Code2,
   Download,
+  FolderOpen,
   PackageSearch,
   Play,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   runSoftwareZipScan,
 } from '../api';
 import { SeverityBadge } from './SeverityBadge';
+import { ProjectWorkspaceView } from './ProjectWorkspaceView';
 
 const SOURCE_EXTENSIONS = new Set([
   '.py', '.js', '.jsx', '.ts', '.tsx', '.json', '.yaml', '.yml', '.toml', '.ini',
@@ -213,10 +215,22 @@ export function SoftwareLabView({
           >
             <Code2 size={14} /> Files, Folder &amp; Snippet Inspector
           </button>
+          <button
+            type="button"
+            className={`tab-btn ${tab === 'projects' ? 'active' : ''}`}
+            onClick={() => setTab('projects')}
+          >
+            <FolderOpen size={14} /> Project Workspaces
+          </button>
         </div>
       </div>
 
-      {tab === 'zip' ? (
+      {tab === 'projects' ? (
+        <ProjectWorkspaceView
+          onScanCreated={onScanCreated}
+          onSelectFinding={onSelectFinding}
+        />
+      ) : tab === 'zip' ? (
         <form className="panel" onSubmit={handleZipScan}>
           <div className="panel-head">
             <div>

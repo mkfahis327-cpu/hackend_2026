@@ -60,7 +60,7 @@ export function AiModelsView({
   const [providerType, setProviderType] = useState('ollama');
   const [probeUrl, setProbeUrl] = useState(ollamaUrl || 'http://127.0.0.1:11434');
   const [probeResult, setProbeResult] = useState(null);
-  const [testPrompt, setTestPrompt] = useState('Reply exactly: Hackend local AI connected.');
+  const [testPrompt, setTestPrompt] = useState('Reply exactly: Secura local AI connected.');
   const [chatRes, setChatRes] = useState(null);
   const [busy, setBusy] = useState('');
 

@@ -13,6 +13,9 @@ Unified defensive security assessment platform combining:
 - **Guided remediation:** Website findings include selected server configuration examples and links to relevant vendor or security documentation. Adapt examples to your stack and verify them in a test environment.
 - **Continuous improvement:** Website history compares each scan to the preceding scan for the same URL and reports new, resolved, and repeated findings plus observed security-configuration changes. Use “Verify fix with a new scan” to run an explicitly confirmed passive re-assessment.
 - **Source inspection:** The Software & Code Scanner accepts ZIP archives, multiple source files, or a folder selection, plus a small-snippet inspector for focused review. Source is inspected in memory and never executed; static matches require manual review.
+- **Project workspaces:** Save a bounded set of source files in a managed local project, browse and scan them again, and review proposed code patches before explicitly approving them. Patch approval changes only the managed project copy.
+- **Local OpenCode investigations:** Optionally connect to an OpenCode server on loopback to review a finding in Plan mode. The integration denies edits and shell commands and only permits read-only permission approvals.
+- **AI Control Center:** Inventory local Ollama, Magnitude, or custom OpenAI-compatible models; assign models to analysis roles; run a repeatable synthetic lab benchmark; and inspect inference telemetry.
 
 ## Technology Stack
 
@@ -47,6 +50,8 @@ npm run dev
 Open `http://localhost:5173`. API docs live at `http://localhost:8000/docs`.
 
 See [FEATURES.md](./FEATURES.md) for a detailed overview of the platform capabilities and limitations.
+
+Project workspace uploads are constrained (50 supported files, 1 MB per file, 5 MB combined); ZIP limits and local storage configuration are documented in [FEATURES.md](./FEATURES.md). OpenCode is optional and must be available locally at `http://127.0.0.1:4096` or another loopback-only `OPENCODE_URL`. Provider and model endpoints must be local/loopback; benchmark results are synthetic and advisory.
 
 ### Tests & Build
 ```powershell

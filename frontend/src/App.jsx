@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Bell, Menu } from 'lucide-react';
+import { Menu, RefreshCw } from 'lucide-react';
 import {
   deleteScan,
+  fetchAiRoleAssignments,
   explainScan,
   fetchAiModels,
   fetchFindings,
@@ -13,6 +14,7 @@ import {
   updateFindingStatus,
 } from './api';
 import { AiModelsView } from './components/AiModelsView';
+import { AiControlCenterView } from './components/AiControlCenterView';
 import { FindingModal } from './components/FindingModal';
 import { FindingsView } from './components/FindingsView';
 import { HistoryReportsView } from './components/HistoryReportsView';
@@ -31,6 +33,7 @@ const SECTION_LABELS = {
   findings: 'Findings & CVE Intelligence',
   history: 'History & Reports',
   ai: 'AI & Hugging Face Hub',
+  control: 'AI Control Center',
   settings: 'Settings',
   help: 'Help & docs',
 };
@@ -65,6 +68,7 @@ export default function App() {
   const [ollamaUrl, setOllamaUrl] = useState('http://127.0.0.1:11434');
   const [aiStatus, setAiStatus] = useState({ available: false, model: 'Checking…', models: [] });
   const [activeModel, setActiveModel] = useState('');
+  const [roleAssignments, setRoleAssignments] = useState({});
 
   useEffect(() => {
     try {
@@ -107,6 +111,9 @@ export default function App() {
     fetchLabThreats()
       .then((d) => setRuleToThreat(d.rule_to_threat || {}))
       .catch(() => {});
+    fetchAiRoleAssignments()
+      .then((data) => setRoleAssignments(data.items || {}))
+      .catch((err) => setError(err.message || 'Unable to load model role assignments.'));
   }, []);
 
   async function handleRunWebsiteScan(e) {
@@ -271,14 +278,14 @@ export default function App() {
               type="button"
               className="icon-btn"
               title="Refresh status"
+              aria-label="Refresh status"
               onClick={() => {
                 refreshHealth();
                 refreshHistoryAndFindings();
               }}
             >
-              <Bell size={16} />
+              <RefreshCw size={16} />
             </button>
-            <div className="top-avatar">{mode === 'simple' ? 'BG' : 'PRO'}</div>
           </div>
         </header>
 
@@ -392,6 +399,13 @@ export default function App() {
             />
           )}
 
+          {active === 'control' && (
+            <AiControlCenterView
+              roleAssignments={roleAssignments}
+              onRoleAssignmentsChange={setRoleAssignments}
+            />
+          )}
+
           {active === 'settings' && (
             <SettingsView
               mode={mode}
@@ -411,7 +425,7 @@ export default function App() {
 
         <footer>
           <span>
-            HACKEND <b>2026</b> · UNIFIED WEB CHECK · VULNAI · THREAT LAB
+            SECURA · UNIFIED WEB CHECK · VULNAI · THREAT LAB
           </span>
           <span>Authorized defensive assessment &amp; local AI only</span>
         </footer>
@@ -427,6 +441,7 @@ export default function App() {
         onVerifyFix={handleVerifyWebsiteFix}
         activeModel={activeModel}
         ollamaUrl={ollamaUrl}
+        roleAssignments={roleAssignments}
       />
     </div>
   );

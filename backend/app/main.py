@@ -8,7 +8,7 @@ import base64
 import os
 from email.parser import BytesParser
 from email.policy import default as email_policy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 import httpx
@@ -34,6 +34,7 @@ from .cve_service import (
 from .database import (
     delete_custom_threat,
     delete_scan,
+    compare_website_scan,
     get_scan,
     list_custom_threats,
     list_findings,
@@ -49,6 +50,7 @@ from .intelligence import validate_public_target as _validate_public_target
 from .models import (
     AnalyzeFindingRequest,
     CodeScanRequest,
+    CodeFilesScanRequest,
     CustomThreatCreate,
     CveQueryRequest,
     ExplainRequest,
@@ -63,6 +65,7 @@ from .models import (
 from .reports import build_json_report, build_markdown_report, build_pdf_report
 from .software_scanner import (
     MAX_ARCHIVE_BYTES,
+    ALLOWED_EXTENSIONS,
     VULNERABILITY_LAB_TARGETS,
     scan_code_text,
     scan_software_archive,
@@ -313,6 +316,61 @@ def scan_code_snippet(req: CodeScanRequest):
     }
 
 
+@app.post("/api/scans/files")
+def scan_source_files(req: CodeFilesScanRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Confirm that you own or are authorized to inspect these source files.")
+
+    total_bytes = sum(len(file.code.encode("utf-8")) for file in req.files)
+    if total_bytes > 5 * 1024 * 1024:
+        raise HTTPException(400, "Combined source files exceed the 5 MB inspection limit.")
+
+    findings = []
+    scanned_files = []
+    for file in req.files:
+        path = PurePosixPath(file.filename)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or "\\" in file.filename
+            or (path.parts and path.parts[0].endswith(":"))
+        ):
+            raise HTTPException(400, f"Unsafe relative file path: {file.filename}")
+        if path.suffix.lower() not in ALLOWED_EXTENSIONS and path.name.lower() != ".env":
+            raise HTTPException(400, f"Unsupported source file type: {file.filename}")
+        findings.extend(
+            scan_code_text(file.filename, file.code, source_label="Uploaded source files static scanner")
+        )
+        scanned_files.append(file.filename)
+
+    summary = summarize_findings(findings)
+    result = {
+        "scan_type": "lab",
+        "target": req.name,
+        "summary": summary,
+        "findings": findings,
+        "scanned_files": scanned_files,
+        "file_count": len(scanned_files),
+        "limitations": [
+            "Deterministic static pattern rules only. Source files are never executed.",
+            "Potential findings require manual review in context.",
+        ],
+    }
+    scan_id, created_at, persisted_findings = save_scan(
+        scan_type="lab",
+        target=req.name,
+        summary=summary,
+        result=result,
+        findings=findings,
+    )
+    return {
+        **result,
+        "id": scan_id,
+        "created_at": created_at,
+        "findings": persisted_findings,
+    }
+
+
 @app.get("/api/scans")
 def get_scan_history(
     limit: int = Query(default=50, ge=1, le=200),
@@ -328,6 +386,14 @@ def get_scan_detail(scan_id: int):
     if not record:
         raise HTTPException(404, "Scan not found")
     return record
+
+
+@app.get("/api/scans/{scan_id}/comparison")
+def get_scan_comparison(scan_id: int):
+    comparison = compare_website_scan(scan_id)
+    if comparison is None:
+        raise HTTPException(404, "Scan not found")
+    return comparison
 
 
 @app.delete("/api/scans/{scan_id}")

@@ -6,6 +6,7 @@ import {
   fetchAiModels,
   fetchFindings,
   fetchHealth,
+  fetchLabThreats,
   fetchScanDetail,
   fetchScans,
   runWebsiteScan,
@@ -14,20 +15,21 @@ import {
 import { AiModelsView } from './components/AiModelsView';
 import { FindingModal } from './components/FindingModal';
 import { FindingsView } from './components/FindingsView';
-import { ReportsView, ScanHistoryView } from './components/HistoryReportsView';
+import { HistoryReportsView } from './components/HistoryReportsView';
 import { OverviewView } from './components/OverviewView';
-import { SettingsView, HelpDocsView } from './components/SettingsHelpView';
+import { HelpDocsView, SettingsView } from './components/SettingsHelpView';
 import { Sidebar } from './components/Sidebar';
 import { SoftwareLabView } from './components/SoftwareLabView';
+import { VulnerabilityLabView } from './components/VulnerabilityLabView';
 import { WebsiteScannerView } from './components/WebsiteScannerView';
 
 const SECTION_LABELS = {
   overview: 'Overview',
   website: 'Website scanner',
-  software: 'Software & Lab',
-  findings: 'Findings register',
-  history: 'Scan history',
-  reports: 'Security reports',
+  lab: 'Vulnerability Lab (Threat Study)',
+  software: 'Software & Code',
+  findings: 'Findings & CVE Intelligence',
+  history: 'History & Reports',
   ai: 'AI & Hugging Face Hub',
   settings: 'Settings',
   help: 'Help & docs',
@@ -36,6 +38,13 @@ const SECTION_LABELS = {
 export default function App() {
   const [active, setActive] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mode, setMode] = useState(() => {
+    try {
+      return localStorage.getItem('hackend.mode') || 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
 
   const [target, setTarget] = useState('https://example.com');
   const [authorized, setAuthorized] = useState(false);
@@ -50,10 +59,20 @@ export default function App() {
   const [findingsLoading, setFindingsLoading] = useState(false);
   const [history, setHistory] = useState([]);
   const [selectedFinding, setSelectedFinding] = useState(null);
+  const [ruleToThreat, setRuleToThreat] = useState({});
+  const [selectedThreatId, setSelectedThreatId] = useState('');
 
   const [ollamaUrl, setOllamaUrl] = useState('http://127.0.0.1:11434');
   const [aiStatus, setAiStatus] = useState({ available: false, model: 'Checking…', models: [] });
   const [activeModel, setActiveModel] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('hackend.mode', mode);
+    } catch {
+      // ignore storage issues
+    }
+  }, [mode]);
 
   async function refreshHealth(customUrl) {
     try {
@@ -85,6 +104,9 @@ export default function App() {
   useEffect(() => {
     refreshHealth();
     refreshHistoryAndFindings();
+    fetchLabThreats()
+      .then((d) => setRuleToThreat(d.rule_to_threat || {}))
+      .catch(() => {});
   }, []);
 
   async function handleRunWebsiteScan(e) {
@@ -98,6 +120,27 @@ export default function App() {
       await refreshHistoryAndFindings();
     } catch (err) {
       setError(err.message || 'Scan failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifyWebsiteFix() {
+    if (activeScan?.scan_type !== 'website' || !window.confirm('I confirm I am authorized to re-assess this website. Run a passive verification scan now?')) {
+      return;
+    }
+    setSelectedFinding(null);
+    setTarget(activeScan.target);
+    setActive('website');
+    setError('');
+    setBusy(true);
+    try {
+      const data = await runWebsiteScan(activeScan.target, true, includeOsint);
+      setActiveScan(data);
+      setFindings(data.findings || []);
+      await refreshHistoryAndFindings();
+    } catch (err) {
+      setError(err.message || 'Verification scan failed');
     } finally {
       setBusy(false);
     }
@@ -117,6 +160,16 @@ export default function App() {
       }
     } catch (err) {
       setError(err.message || 'Unable to load scan');
+    }
+  }
+
+  async function handleSelectReportScan(scanId) {
+    try {
+      const detail = await fetchScanDetail(scanId);
+      setActiveScan(detail);
+      setFindings(detail.findings || []);
+    } catch {
+      // ignore preview error
     }
   }
 
@@ -141,6 +194,7 @@ export default function App() {
       const res = await explainScan(activeScan.id, {
         model: activeModel || undefined,
         baseUrl: ollamaUrl || undefined,
+        mode,
       });
       setActiveScan((prev) => (prev ? { ...prev, ai_analysis: res.explanation, ai_model: res.model } : prev));
       await refreshHistoryAndFindings();
@@ -167,6 +221,14 @@ export default function App() {
     setAllFindings((prev) => prev.map((f) => (f.id === findingId ? { ...f, ...patch } : f)));
   }
 
+  function handleStudyThreat(ruleId) {
+    const threatId = ruleToThreat[ruleId] || '';
+    if (threatId) {
+      setSelectedThreatId(threatId);
+    }
+    setActive('lab');
+  }
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -177,6 +239,8 @@ export default function App() {
         findingsCount={allFindings.length || findings.length}
         aiStatus={aiStatus}
         activeModel={activeModel}
+        mode={mode}
+        setMode={setMode}
       />
 
       <main className="main">
@@ -191,11 +255,14 @@ export default function App() {
               <Menu size={19} />
             </button>
             <div className="crumb">
-              Workspace <span>/</span> <b>{SECTION_LABELS[active] || active}</b>
+              <b>{SECTION_LABELS[active] || active}</b>
             </div>
           </div>
 
           <div className="top-actions">
+            <span className={`pill ${mode === 'simple' ? 'good' : ''}`}>
+              {mode === 'simple' ? 'Simple Mode (Low Floor)' : 'Advanced Mode (High Ceiling)'}
+            </span>
             <span className="system-status">
               <i />
               {aiStatus?.available ? `Ollama · ${activeModel || aiStatus.model}` : 'Passive & Static Engine Ready'}
@@ -211,13 +278,14 @@ export default function App() {
             >
               <Bell size={16} />
             </button>
-            <div className="top-avatar">SA</div>
+            <div className="top-avatar">{mode === 'simple' ? 'BG' : 'PRO'}</div>
           </div>
         </header>
 
         <div className="content">
           {active === 'overview' && (
             <OverviewView
+              mode={mode}
               target={target}
               setTarget={setTarget}
               authorized={authorized}
@@ -236,6 +304,7 @@ export default function App() {
               onExplainActiveScan={handleExplainActiveScan}
               explaining={explaining}
               onSelectFinding={setSelectedFinding}
+              onStudyThreat={handleStudyThreat}
               onNavigate={setActive}
               onLoadScan={handleLoadScan}
             />
@@ -243,6 +312,7 @@ export default function App() {
 
           {active === 'website' && (
             <WebsiteScannerView
+              mode={mode}
               target={target}
               setTarget={setTarget}
               authorized={authorized}
@@ -254,13 +324,26 @@ export default function App() {
               error={error}
               scan={activeScan}
               onSelectFinding={setSelectedFinding}
+              onStudyThreat={handleStudyThreat}
               onExplainScan={handleExplainActiveScan}
               explaining={explaining}
+              onVerifyFix={handleVerifyWebsiteFix}
+            />
+          )}
+
+          {active === 'lab' && (
+            <VulnerabilityLabView
+              mode={mode}
+              selectedThreatId={selectedThreatId}
+              onClearSelectedThreat={() => setSelectedThreatId('')}
+              activeScan={activeScan}
+              onGoToScanner={() => setActive('website')}
             />
           )}
 
           {active === 'software' && (
             <SoftwareLabView
+              mode={mode}
               activeModel={activeModel}
               ollamaUrl={ollamaUrl}
               onScanCreated={(data) => {
@@ -269,38 +352,38 @@ export default function App() {
                 refreshHistoryAndFindings();
               }}
               onSelectFinding={setSelectedFinding}
+              onGoToFindingsCve={() => setActive('findings')}
             />
           )}
 
           {active === 'findings' && (
             <FindingsView
+              mode={mode}
               findings={allFindings}
+              activeScan={activeScan}
               onRefreshFindings={refreshHistoryAndFindings}
               onUpdateStatus={handleUpdateFindingStatus}
               onSelectFinding={setSelectedFinding}
+              onStudyThreat={handleStudyThreat}
               loading={findingsLoading}
             />
           )}
 
           {active === 'history' && (
-            <ScanHistoryView
+            <HistoryReportsView
+              mode={mode}
               history={history}
+              activeScan={activeScan}
               onLoadScan={handleLoadScan}
+              onSelectReportScan={handleSelectReportScan}
               onDeleteScan={handleDeleteScan}
               onRefresh={refreshHistoryAndFindings}
             />
           )}
 
-          {active === 'reports' && (
-            <ReportsView
-              activeScan={activeScan}
-              history={history}
-              onLoadScan={handleLoadScan}
-            />
-          )}
-
           {active === 'ai' && (
             <AiModelsView
+              mode={mode}
               aiStatus={aiStatus}
               activeModel={activeModel}
               setActiveModel={setActiveModel}
@@ -311,6 +394,8 @@ export default function App() {
 
           {active === 'settings' && (
             <SettingsView
+              mode={mode}
+              setMode={setMode}
               ollamaUrl={ollamaUrl}
               setOllamaUrl={setOllamaUrl}
               activeModel={activeModel}
@@ -326,9 +411,9 @@ export default function App() {
 
         <footer>
           <span>
-            HACKEND <b>2026</b> · UNIFIED WEB CHECK · VULNAI · LAB
+            HACKEND <b>2026</b> · UNIFIED WEB CHECK · VULNAI · THREAT LAB
           </span>
-          <span>Authorized defensive assessment & local AI only</span>
+          <span>Authorized defensive assessment &amp; local AI only</span>
         </footer>
       </main>
 
@@ -337,6 +422,9 @@ export default function App() {
         onClose={() => setSelectedFinding(null)}
         onStatusChange={handleUpdateFindingStatus}
         onFindingUpdated={handleFindingUpdated}
+        onStudyThreat={handleStudyThreat}
+        canVerifyFix={activeScan?.scan_type === 'website'}
+        onVerifyFix={handleVerifyWebsiteFix}
         activeModel={activeModel}
         ollamaUrl={ollamaUrl}
       />

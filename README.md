@@ -6,6 +6,14 @@ Unified defensive security assessment platform combining:
 3. **Hackend_26** — Bounded in-memory ZIP software package scanner (detecting leaked secrets, private keys, unsafe deserialization, and dependency manifests without code execution).
 4. **VulnAI** — Local AI Control Center (Ollama / Magnitude / OpenAI-compatible loopback provider probing, inference latency/tok-s telemetry), interactive Vulnerability Lab, Findings triage register, and Hugging Face Hub model discovery.
 
+## Website Assessment Workflow
+
+- **Passive assessment:** Submit an authorized public website URL to inspect HTTP security headers, cookie flags, observed CORS response policy, HTTPS/mixed content, and common implementation-disclosure headers. Findings label directly observed evidence separately from potential static/heuristic vulnerabilities; an observation is not proof of exploitability. No exploit payloads or authenticated crawling are performed.
+- **AI security translator:** Ask the configured local Ollama model to explain a finding's observed evidence, likely impact, severity, and remediation. The response is advisory; the scanner evidence and severity remain visible separately.
+- **Guided remediation:** Website findings include selected server configuration examples and links to relevant vendor or security documentation. Adapt examples to your stack and verify them in a test environment.
+- **Continuous improvement:** Website history compares each scan to the preceding scan for the same URL and reports new, resolved, and repeated findings plus observed security-configuration changes. Use “Verify fix with a new scan” to run an explicitly confirmed passive re-assessment.
+- **Source inspection:** The Software & Code Scanner accepts ZIP archives, multiple source files, or a folder selection, plus a small-snippet inspector for focused review. Source is inspected in memory and never executed; static matches require manual review.
+
 ## Technology Stack
 
 | Layer | Technology | Purpose |

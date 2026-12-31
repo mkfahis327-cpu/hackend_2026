@@ -5,7 +5,12 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai_service import parse_structured_ai_analysis, validate_loopback_url
+from app.ai_service import (
+    evaluate_model_compatibility,
+    evaluate_model_safety,
+    parse_structured_ai_analysis,
+    validate_loopback_url,
+)
 from app.main import app, validate_public_target
 from app.software_scanner import scan_code_text, scan_software_archive
 
@@ -113,6 +118,54 @@ def test_vulnerability_lab_targets_and_code_scan(client):
         assert scan_resp.status_code == 200
         payload = scan_resp.json()
         assert payload["summary"]["total"] >= target["expected_issue_count"]
+        assert all(
+            finding["assessment_status"] == "potential_vulnerability"
+            for finding in payload["findings"]
+            if finding["confidence"].startswith("Heuristic")
+        )
+
+
+def test_uploaded_source_files_scan(client):
+    unauthorized = client.post(
+        "/api/scans/files",
+        json={"files": [{"filename": "src/app.py", "code": "print('hello')"}]},
+    )
+    assert unauthorized.status_code == 403
+
+    response = client.post(
+        "/api/scans/files",
+        json={
+            "name": "Sample project",
+            "authorized": True,
+            "files": [
+                {"filename": "src/app.js", "code": "element.innerHTML = userInput;"},
+                {"filename": "src/safe.py", "code": "print('hello')"},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["file_count"] == 2
+    assert data["scanned_files"] == ["src/app.js", "src/safe.py"]
+    assert data["findings"][0]["assessment_status"] == "potential_vulnerability"
+
+    unsafe_path = client.post(
+        "/api/scans/files",
+        json={
+            "authorized": True,
+            "files": [{"filename": "../outside.py", "code": "print('hello')"}],
+        },
+    )
+    assert unsafe_path.status_code == 400
+
+    unsupported = client.post(
+        "/api/scans/files",
+        json={
+            "authorized": True,
+            "files": [{"filename": "payload.exe", "code": "not source"}],
+        },
+    )
+    assert unsupported.status_code == 400
 
 
 def test_code_scanner_rules():
@@ -139,6 +192,15 @@ def test_ai_loopback_validation_and_structured_parsing():
     )
     assert valid_json["validated_json"] is True
     assert valid_json["severity"] == "Critical"
+
+    translated = parse_structured_ai_analysis(
+        '{"what_detected":"Missing CSP header.","why_it_matters":"Browsers lack a policy restricting resource loads.",'
+        '"summary":"The response omitted CSP.","severity":"Medium","remediation_steps":["Set a restrictive CSP"],'
+        '"confidence":"High"}',
+        "qwen2.5-coder:3b",
+    )
+    assert translated["what_detected"] == "Missing CSP header."
+    assert translated["why_it_matters"].startswith("Browsers lack")
 
     invalid_json = parse_structured_ai_analysis("Plain text note without JSON", "llama3.2:3b")
     assert invalid_json["validated_json"] is False
@@ -201,3 +263,62 @@ def test_ai_explain_and_finding_analysis_endpoints(client, monkeypatch):
 def test_validation_rejects_non_public():
     with pytest.raises(Exception):
         validate_public_target("http://192.168.1.1")
+
+
+def test_hf_safety_audit_and_system_compatibility(client):
+    sys_resp = client.get("/api/system/compatibility")
+    assert sys_resp.status_code == 200
+    sys_info = sys_resp.json()["system"]
+    assert sys_info["cpu_cores"] >= 1
+
+    # System compatibility classification
+    fake_hw = {"ram_total_gb": 16.0, "ram_available_gb": 8.0, "gpu_name": None, "gpu_vram_gb": None}
+    small_fit = evaluate_model_compatibility(fake_hw, "3B", True)
+    assert small_fit["status"] == "Supported"
+    assert small_fit["supported"] is True
+
+    tight_fit = evaluate_model_compatibility(fake_hw, "14B", True)
+    assert tight_fit["status"] == "Tight Fit"
+    assert tight_fit["supported"] is True
+
+    too_big = evaluate_model_compatibility(fake_hw, "70B", True)
+    assert too_big["status"] == "Not Supported"
+    assert too_big["supported"] is False
+
+    # Model safety audit: pickle-only + custom .py vs GGUF safe
+    risky_audit = evaluate_model_safety(
+        "untrusted/bad-model",
+        [{"rfilename": "pytorch_model.bin"}, {"rfilename": "modeling_custom.py"}],
+        set(),
+        None,
+        False,
+        12,
+    )
+    assert risky_audit["risk_level"] == "High"
+    assert risky_audit["has_pickle_weights"] is True
+    assert risky_audit["has_custom_python"] is True
+
+    safe_audit = evaluate_model_safety(
+        "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+        [{"rfilename": "qwen2.5-coder-3b-instruct-q4_k_m.gguf"}],
+        {"GGUF"},
+        "apache-2.0",
+        False,
+        50000,
+    )
+    assert safe_audit["risk_level"] == "Low"
+    assert safe_audit["safe_to_pull_gguf"] is True
+
+
+def test_software_archive_extracts_parsed_dependencies():
+    archive = make_zip(
+        {
+            "requirements.txt": "fastapi==0.115.0\nrequests==2.31.0\n",
+            "package.json": '{"dependencies":{"lodash":"^4.17.21"}}',
+        }
+    )
+    res = scan_software_archive("deps.zip", archive)
+    names = {(d["ecosystem"], d["name"], d["version"]) for d in res["parsed_dependencies"]}
+    assert ("PyPI", "fastapi", "0.115.0") in names
+    assert ("PyPI", "requests", "2.31.0") in names
+    assert ("npm", "lodash", "4.17.21") in names

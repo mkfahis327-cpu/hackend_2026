@@ -88,13 +88,36 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             evidence TEXT DEFAULT '',
             status TEXT NOT NULL DEFAULT 'Open',
             confidence TEXT DEFAULT 'High',
+            assessment_status TEXT NOT NULL DEFAULT 'confirmed_observation',
             line_number INTEGER,
+            configuration_example TEXT DEFAULT '',
+            documentation_url TEXT DEFAULT '',
             ai_hypothesis_json TEXT DEFAULT '',
             created_at TEXT NOT NULL,
             FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE CASCADE
         )
         """
     )
+    existing_finding_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(findings)").fetchall()
+    }
+    if "configuration_example" not in existing_finding_cols:
+        conn.execute("ALTER TABLE findings ADD COLUMN configuration_example TEXT DEFAULT ''")
+    if "documentation_url" not in existing_finding_cols:
+        conn.execute("ALTER TABLE findings ADD COLUMN documentation_url TEXT DEFAULT ''")
+    adding_assessment_status = "assessment_status" not in existing_finding_cols
+    if adding_assessment_status:
+        conn.execute(
+            "ALTER TABLE findings ADD COLUMN assessment_status TEXT NOT NULL DEFAULT 'confirmed_observation'"
+        )
+        conn.execute(
+            """
+            UPDATE findings
+            SET assessment_status = 'potential_vulnerability'
+            WHERE LOWER(COALESCE(confidence, '')) LIKE '%heuristic%'
+               OR LOWER(COALESCE(source, '')) LIKE '%static%'
+            """
+        )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_scan_id ON findings(scan_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity)")
 
@@ -133,6 +156,17 @@ def _normalize_severity(raw: str) -> str:
     return mapping.get(val, "Info")
 
 
+def _assessment_status(item: dict[str, Any]) -> str:
+    supplied = str(item.get("assessment_status") or "").strip().lower()
+    if supplied in {"confirmed_observation", "potential_vulnerability"}:
+        return supplied
+    confidence = str(item.get("confidence") or "").lower()
+    source = str(item.get("source") or "").lower()
+    if "heuristic" in confidence or "static" in source:
+        return "potential_vulnerability"
+    return "confirmed_observation"
+
+
 def save_scan(
     scan_type: str,
     target: str,
@@ -161,17 +195,20 @@ def save_scan(
             detail = str(item.get("detail") or "")
             fix = str(item.get("fix") or item.get("recommendation") or "")
             evidence = str(item.get("evidence") or "")
+            configuration_example = str(item.get("configuration_example") or "")
+            documentation_url = str(item.get("documentation_url") or "")
             status = str(item.get("status") or "Open")
             confidence = str(item.get("confidence") or "High")
+            assessment_status = _assessment_status(item)
             line_number = item.get("line_number") or item.get("line")
 
             fcur = conn.execute(
                 """
                 INSERT INTO findings (
                     scan_id, rule_id, title, category, severity, source,
-                    asset, detail, fix, evidence, status, confidence, line_number,
-                    ai_hypothesis_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+                    asset, detail, fix, evidence, status, confidence, assessment_status, line_number,
+                    configuration_example, documentation_url, ai_hypothesis_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
                 """,
                 (
                     scan_id,
@@ -186,7 +223,10 @@ def save_scan(
                     evidence,
                     status,
                     confidence,
+                    assessment_status,
                     int(line_number) if line_number is not None else None,
+                    configuration_example,
+                    documentation_url,
                     created_at,
                 ),
             )
@@ -206,7 +246,10 @@ def save_scan(
                     "evidence": evidence,
                     "status": status,
                     "confidence": confidence,
+                    "assessment_status": assessment_status,
                     "line_number": int(line_number) if line_number is not None else None,
+                    "configuration_example": configuration_example,
+                    "documentation_url": documentation_url,
                     "ai_hypothesis": None,
                 }
             )
@@ -241,7 +284,10 @@ def _row_to_finding(row: sqlite3.Row) -> dict[str, Any]:
         "evidence": row["evidence"],
         "status": row["status"],
         "confidence": row["confidence"],
+        "assessment_status": row["assessment_status"],
         "line_number": row["line_number"],
+        "configuration_example": row["configuration_example"] or "",
+        "documentation_url": row["documentation_url"] or "",
         "ai_hypothesis": ai_hyp,
         "created_at": row["created_at"],
     }
@@ -313,6 +359,94 @@ def get_scan(scan_id: int) -> Optional[dict[str, Any]]:
         "findings": findings,
         "ai_analysis": row["ai_analysis"] or data.get("ai_analysis", ""),
         "ai_model": row["ai_model"] or data.get("ai_model", ""),
+    }
+
+
+def compare_website_scan(scan_id: int) -> Optional[dict[str, Any]]:
+    """Compare a website scan with the preceding scan of the same target."""
+    current = get_scan(scan_id)
+    if not current:
+        return None
+    if current.get("scan_type") != "website":
+        return {"scan_id": scan_id, "has_baseline": False, "reason": "Comparisons are available for website scans only."}
+
+    with _db() as conn:
+        previous_row = conn.execute(
+            """
+            SELECT id FROM scans
+            WHERE scan_type = 'website' AND target = ? AND id < ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (current["target"], scan_id),
+        ).fetchone()
+    if not previous_row:
+        return {
+            "scan_id": scan_id,
+            "has_baseline": False,
+            "reason": "Run another website scan for this exact target to create a comparison baseline.",
+        }
+
+    previous = get_scan(int(previous_row["id"]))
+    if not previous:
+        return {"scan_id": scan_id, "has_baseline": False, "reason": "The previous scan is no longer available."}
+
+    def fingerprint(item: dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            str(item.get("rule_id") or ""),
+            str(item.get("title") or ""),
+            str(item.get("asset") or ""),
+        )
+
+    before_findings = {fingerprint(item): item for item in previous.get("findings", [])}
+    after_findings = {fingerprint(item): item for item in current.get("findings", [])}
+    before_keys = set(before_findings)
+    after_keys = set(after_findings)
+
+    def flatten_configuration(scan: dict[str, Any]) -> dict[str, Any]:
+        intel = scan.get("intelligence") or {}
+        values: dict[str, Any] = {
+            f"check:{key}": value for key, value in (scan.get("checks") or {}).items()
+        }
+        values.update({
+            f"header:{key}": value
+            for key, value in ((intel.get("security_headers") or {}).get("matrix") or {}).items()
+        })
+        cors = intel.get("cors_policy") or {}
+        values.update({f"cors:{key}": cors.get(key) for key in (
+            "allow_origin", "allow_credentials", "allow_methods", "allow_headers"
+        )})
+        for cookie in (intel.get("cookies") or {}).get("items", []):
+            name = str(cookie.get("name") or "unnamed")
+            values[f"cookie:{name}"] = {
+                "secure": bool(cookie.get("secure")),
+                "httponly": bool(cookie.get("httponly")),
+                "samesite": cookie.get("samesite"),
+            }
+        return values
+
+    before_config = flatten_configuration(previous)
+    after_config = flatten_configuration(current)
+    config_changes = [
+        {
+            "setting": key,
+            "before": before_config.get(key),
+            "after": after_config.get(key),
+        }
+        for key in sorted(before_config.keys() | after_config.keys())
+        if before_config.get(key) != after_config.get(key)
+    ]
+
+    return {
+        "scan_id": scan_id,
+        "has_baseline": True,
+        "previous_scan": {
+            "id": previous["id"],
+            "created_at": previous["created_at"],
+        },
+        "newly_detected": [after_findings[key] for key in sorted(after_keys - before_keys)],
+        "resolved": [before_findings[key] for key in sorted(before_keys - after_keys)],
+        "repeated": [after_findings[key] for key in sorted(before_keys & after_keys)],
+        "configuration_changes": config_changes,
     }
 
 

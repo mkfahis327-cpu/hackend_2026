@@ -20,6 +20,10 @@ export function fetchHealth() {
   return request('/api/health');
 }
 
+export function fetchSystemCompatibility() {
+  return request('/api/system/compatibility');
+}
+
 export function runWebsiteScan(url, authorized, includeExternalOsint = false) {
   return request('/api/scan', {
     method: 'POST',
@@ -42,6 +46,21 @@ export function fetchLabTargets() {
   return request('/api/lab/targets');
 }
 
+export function fetchLabThreats() {
+  return request('/api/lab/threats');
+}
+
+export function createLabThreat(payload) {
+  return request('/api/lab/threats', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteLabThreat(dbId) {
+  return request(`/api/lab/threats/${dbId}`, { method: 'DELETE' });
+}
+
 export function runCodeScan({ targetId, name, filename, code, authorized }) {
   return request('/api/scans/code', {
     method: 'POST',
@@ -55,6 +74,13 @@ export function runCodeScan({ targetId, name, filename, code, authorized }) {
   });
 }
 
+export function runCodeFilesScan({ name, files, authorized }) {
+  return request('/api/scans/files', {
+    method: 'POST',
+    body: JSON.stringify({ name, files, authorized }),
+  });
+}
+
 export function fetchScans(limit = 50, scanType = '') {
   const params = new URLSearchParams({ limit: String(limit) });
   if (scanType) params.set('scan_type', scanType);
@@ -63,6 +89,10 @@ export function fetchScans(limit = 50, scanType = '') {
 
 export function fetchScanDetail(scanId) {
   return request(`/api/scans/${scanId}`);
+}
+
+export function fetchScanComparison(scanId) {
+  return request(`/api/scans/${scanId}/comparison`);
 }
 
 export function deleteScan(scanId) {
@@ -86,13 +116,33 @@ export function updateFindingStatus(findingId, status) {
   });
 }
 
-export function explainScan(scanId, { model, baseUrl, temperature = 0.2, maxTokens = 1024 } = {}) {
+export function fetchCveCorrelation(scanId) {
+  const qs = scanId ? `?scan_id=${encodeURIComponent(String(scanId))}` : '';
+  return request(`/api/cve/correlate${qs}`);
+}
+
+export function searchNvdCves(query, limit = 8) {
+  return request('/api/cve/search', {
+    method: 'POST',
+    body: JSON.stringify({ query, limit }),
+  });
+}
+
+export function checkOsvDependencies(packages) {
+  return request('/api/cve/osv', {
+    method: 'POST',
+    body: JSON.stringify({ packages }),
+  });
+}
+
+export function explainScan(scanId, { model, baseUrl, mode = 'simple', temperature = 0.2, maxTokens = 1024 } = {}) {
   return request('/api/ai/explain', {
     method: 'POST',
     body: JSON.stringify({
       scan_id: scanId,
       model: model || undefined,
       base_url: baseUrl || undefined,
+      mode,
       temperature,
       max_tokens: maxTokens,
     }),

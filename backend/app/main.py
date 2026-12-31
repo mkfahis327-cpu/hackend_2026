@@ -76,6 +76,26 @@ async def perform_scan(url: str):
     if response.url.scheme!="https": add("Website does not use HTTPS","Transport Security","High",str(response.url),"The final page URL uses unencrypted HTTP.","Configure HTTPS and redirect HTTP requests to HTTPS.")
     summary={"total":len(findings),"critical":0,"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
     intelligence=await collect_intelligence(url,response)
+    def add_intel(title, category, severity, asset, detail, fix):
+        findings.append({"id":len(findings)+1,"title":title,"category":category,"severity":severity,"asset":asset,"detail":detail,"fix":fix,"status":"Open"})
+    tls=intelligence.get("ssl_certificate") or {}
+    if tls.get("days_until_expiry") is not None and tls["days_until_expiry"] < 21:
+        add_intel("TLS certificate expires soon","TLS / SSL","High" if tls["days_until_expiry"] < 7 else "Medium",host,f"Certificate expires in {tls['days_until_expiry']} days.","Renew the certificate and verify automated renewal.")
+    if tls.get("error"):
+        add_intel("TLS certificate details unavailable","TLS / SSL","Info",host,"A verified TLS certificate handshake could not be completed by this scanner.","Check certificate validity, hostname coverage, and TLS reachability.")
+    dns_records=intelligence.get("dns_records",{}).get("records",{})
+    if dns_records and not dns_records.get("DS"):
+        add_intel("DNSSEC delegation record not observed","DNS Security","Low",host,"No DS record was returned for the queried domain.","Consider enabling DNSSEC with your DNS provider and registrar.")
+    email=intelligence.get("email_security",{})
+    if email.get("mx") and not email.get("spf"):
+        add_intel("SPF policy not observed","Email Security","Medium",host,"MX records exist but no SPF TXT policy was observed.","Publish an SPF policy matching your authorized mail senders.")
+    if email.get("mx") and not email.get("dmarc"):
+        add_intel("DMARC policy not observed","Email Security","Medium",host,"No DMARC record was observed at _dmarc.","Publish a DMARC policy, initially with monitoring if appropriate.")
+    if intelligence.get("mixed_content"):
+        add_intel("Mixed-content resources observed","Web Privacy","Medium",host,f"{len(intelligence['mixed_content'])} HTTP resource(s) were referenced by an HTTPS page.","Serve all page resources over HTTPS.")
+    if intelligence.get("external_scripts_without_sri"):
+        add_intel("External scripts without Subresource Integrity","Web Privacy","Low",host,f"{len(intelligence['external_scripts_without_sri'])} external script(s) had no integrity attribute.","Use Subresource Integrity for externally hosted scripts where supported.")
+    summary={"total":len(findings),"critical":sum(x["severity"]=="Critical" for x in findings),"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
     return {"target":url,"final_url":str(response.url),"status_code":response.status_code,"server_ip":intelligence.get("ip_info",{}).get("addresses",[None])[0],"content_type":headers.get("content-type","unknown"),"headers_count":len(headers),"findings":findings,"summary":summary,"checks":{"https":response.url.scheme=="https","csp":"content-security-policy" in headers,"hsts":"strict-transport-security" in headers,"x_frame":"x-frame-options" in headers or "frame-ancestors" in headers.get("content-security-policy","")},"intelligence":intelligence,"disclaimer":"Passive checks only. A clean result does not prove that a website is secure."}
 
 @app.get("/api/health")

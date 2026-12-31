@@ -84,37 +84,82 @@ export function OverviewView({
   };
 
   const posture = computePostureScore(summary);
+  const resolvedCount = findings.filter((finding) => finding.status === 'Resolved').length;
+  const scannerStatus = aiStatus?.model === 'Backend offline'
+    ? 'Offline'
+    : aiStatus?.model === 'Checking…'
+      ? 'Checking'
+      : 'Healthy';
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">
-            <span /> {mode === 'simple' ? 'BEGINNER SECURITY CHECKUP (SIMPLE MODE)' : 'UNIFIED SECURITY OPERATIONS CENTER (ADVANCED)'}
+      {mode === 'simple' ? (
+        <section className="dashboard-hero">
+          <div className="dashboard-hero-copy">
+            <div className="eyebrow"><span /> NEXT-GEN CYBERSECURITY</div>
+            <h1>Detect. Analyse.<br />Stay <em>Secure.</em></h1>
+            <p>AI-assisted website security checks with practical findings for a safer digital world.</p>
+            <div className="hero-actions">
+              <button
+                type="button"
+                className="btn btn-scan"
+                onClick={() => document.getElementById('overview-target-input')?.focus()}
+              >
+                Start scanning <ArrowUpRight size={15} />
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => onNavigate('help')}>
+                Learn more <BookOpen size={14} />
+              </button>
+            </div>
+            <div className="hero-benefits">
+              <span><ShieldCheck size={15} /> Evidence-based checks</span>
+              <span><Download size={15} /> Detailed reports</span>
+              <span><Sparkles size={15} /> Guided insights</span>
+            </div>
           </div>
-          <h1>{mode === 'simple' ? 'Website & Software Safety Check' : 'Security posture & intelligence'}</h1>
-          <p>
-            {mode === 'simple'
-              ? 'Check any website you own, read issues in plain English, study threat proofs in the Lab, and download a PDF report.'
-              : 'Full Web Check telemetry, bounded ZIP/code analysis, CWE/CVE intelligence, SQLite history, and local Ollama AI.'}
-          </p>
+          <div className="dashboard-hero-art" aria-hidden="true">
+            <div className="hero-orbit hero-orbit-one" />
+            <div className="hero-orbit hero-orbit-two" />
+            <div className="hero-shield">
+              <ShieldCheck size={92} strokeWidth={1.1} />
+              <span><Check size={24} /></span>
+            </div>
+            <div className="hero-scanline" />
+          </div>
+        </section>
+      ) : (
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow"><span /> UNIFIED SECURITY OPERATIONS CENTER (ADVANCED)</div>
+            <h1>Security posture &amp; intelligence</h1>
+            <p>Full Web Check telemetry, bounded ZIP/code analysis, CWE/CVE intelligence, SQLite history, and local Ollama AI.</p>
+          </div>
+          <div className="heading-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => onNavigate('lab')}>
+              <BookOpen size={15} /> Study Threats
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => onNavigate('software')}>
+              <PackageSearch size={15} /> Software &amp; Code
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => document.getElementById('overview-target-input')?.focus()}
+            >
+              <Radar size={15} /> New check
+            </button>
+          </div>
         </div>
-        <div className="heading-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => onNavigate('lab')}>
-            <BookOpen size={15} /> Study Threats
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => onNavigate('software')}>
-            <PackageSearch size={15} /> Software ZIP
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => document.getElementById('overview-target-input')?.focus()}
-          >
-            <Radar size={15} /> New check
-          </button>
+      )}
+
+      {mode === 'simple' && (
+        <div className="stats-grid dashboard-stats">
+          <Stat label="Recent scans" value={history.length} delta="Saved assessments" icon={Globe2} tone="blue" />
+          <Stat label="Critical issues" value={summary.critical || 0} delta="Prioritize review" icon={AlertTriangle} tone="red" />
+          <Stat label="Resolved issues" value={resolvedCount} delta="Marked resolved" icon={Check} tone="green" />
+          <Stat label="System status" value={scannerStatus} delta={aiStatus?.available ? `Qwen · ${activeModel || aiStatus.model}` : 'Passive scanner status'} icon={Cpu} tone="amber" />
         </div>
-      </div>
+      )}
 
       <form className="scan-bar" onSubmit={onRunScan}>
         <div className="scan-icon">
@@ -159,6 +204,18 @@ export function OverviewView({
           {busy ? 'Checking…' : mode === 'simple' ? 'Check Website' : 'Start scan'}
         </button>
       </form>
+
+      {busy && mode === 'simple' && (
+        <section className="scan-progress-card" role="status" aria-live="polite">
+          <div className="progress-ring" aria-hidden="true"><RefreshCw size={22} className="spin" /></div>
+          <div className="progress-copy">
+            <b>Security scan in progress</b>
+            <p>Fetching the public response and checking headers, cookies, and other passive signals.</p>
+            <div className="progress-track"><span /></div>
+          </div>
+          <span className="progress-status"><i /> SCANNING</span>
+        </section>
+      )}
 
       {error && (
         <div className="notice">

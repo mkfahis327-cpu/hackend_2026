@@ -46,6 +46,8 @@ npm run dev
 
 Open `http://localhost:5173`. API docs live at `http://localhost:8000/docs`.
 
+See [FEATURES.md](./FEATURES.md) for a detailed overview of the platform capabilities and limitations.
+
 ### Tests & Build
 ```powershell
 cd backend

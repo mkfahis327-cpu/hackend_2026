@@ -15,6 +15,7 @@ app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "http
 
 class ScanRequest(BaseModel):
     url: HttpUrl
+    authorized: bool = Field(description="Confirms the caller owns or is authorized to assess this target")
 
 class ExplainRequest(BaseModel):
     scan_id: int = Field(gt=0)
@@ -45,7 +46,7 @@ async def perform_scan(url: str):
     parsed = validate_public_target(url)
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, max_redirects=5, headers={"User-Agent":"Hackend-Security-Assessment/0.1"}) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, max_redirects=0, headers={"User-Agent":"Hackend-Security-Assessment/0.1"}) as client:
             response = await client.get(url)
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Unable to fetch target: {type(exc).__name__}")
@@ -87,6 +88,8 @@ async def health():
 
 @app.post("/api/scan")
 async def scan(req: ScanRequest):
+    if not req.authorized:
+        raise HTTPException(403, "Confirm that you own or are authorized to assess this target")
     result=await perform_scan(str(req.url)); created=datetime.now(timezone.utc).isoformat()
     with db() as conn:
         cur=conn.execute("INSERT INTO scans(target,created_at,result_json) VALUES(?,?,?)",(result["target"],created,json.dumps(result)))

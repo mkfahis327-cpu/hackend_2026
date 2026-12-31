@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, HttpUrl
+from .intelligence import collect_intelligence
 
 DB_PATH = Path(os.getenv("HACKEND_DB", Path(__file__).resolve().parent.parent / "hackend.db"))
 app = FastAPI(title="Hackend Security API", version="0.1.0", description="Passive website security assessment API")
@@ -74,7 +75,8 @@ async def perform_scan(url: str):
         if "httponly" not in cookie.lower(): add("Cookie missing HttpOnly attribute","Cookie Security","Low",name,"A Set-Cookie response did not include HttpOnly.","Set HttpOnly on session cookies that do not need JavaScript access.")
     if response.url.scheme!="https": add("Website does not use HTTPS","Transport Security","High",str(response.url),"The final page URL uses unencrypted HTTP.","Configure HTTPS and redirect HTTP requests to HTTPS.")
     summary={"total":len(findings),"critical":0,"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
-    return {"target":url,"final_url":str(response.url),"status_code":response.status_code,"server_ip":None,"content_type":headers.get("content-type","unknown"),"headers_count":len(headers),"findings":findings,"summary":summary,"checks":{"https":response.url.scheme=="https","csp":"content-security-policy" in headers,"hsts":"strict-transport-security" in headers,"x_frame":"x-frame-options" in headers or "frame-ancestors" in headers.get("content-security-policy","")},"disclaimer":"Passive checks only. A clean result does not prove that a website is secure."}
+    intelligence=await collect_intelligence(url,response)
+    return {"target":url,"final_url":str(response.url),"status_code":response.status_code,"server_ip":intelligence.get("ip_info",{}).get("addresses",[None])[0],"content_type":headers.get("content-type","unknown"),"headers_count":len(headers),"findings":findings,"summary":summary,"checks":{"https":response.url.scheme=="https","csp":"content-security-policy" in headers,"hsts":"strict-transport-security" in headers,"x_frame":"x-frame-options" in headers or "frame-ancestors" in headers.get("content-security-policy","")},"intelligence":intelligence,"disclaimer":"Passive checks only. A clean result does not prove that a website is secure."}
 
 @app.get("/api/health")
 async def health():

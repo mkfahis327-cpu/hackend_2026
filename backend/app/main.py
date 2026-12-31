@@ -75,7 +75,10 @@ async def perform_scan(url: str):
         if "httponly" not in cookie.lower(): add("Cookie missing HttpOnly attribute","Cookie Security","Low",name,"A Set-Cookie response did not include HttpOnly.","Set HttpOnly on session cookies that do not need JavaScript access.")
     if response.url.scheme!="https": add("Website does not use HTTPS","Transport Security","High",str(response.url),"The final page URL uses unencrypted HTTP.","Configure HTTPS and redirect HTTP requests to HTTPS.")
     summary={"total":len(findings),"critical":0,"high":sum(x["severity"]=="High" for x in findings),"medium":sum(x["severity"]=="Medium" for x in findings),"low":sum(x["severity"]=="Low" for x in findings),"info":sum(x["severity"]=="Info" for x in findings)}
-    intelligence=await collect_intelligence(url,response)
+    try:
+        intelligence=await collect_intelligence(url,response)
+    except Exception as exc:
+        intelligence={"collection_error":type(exc).__name__,"limitations":["Some enrichment modules could not complete; the base HTTP assessment is still available."]}
     def add_intel(title, category, severity, asset, detail, fix):
         findings.append({"id":len(findings)+1,"title":title,"category":category,"severity":severity,"asset":asset,"detail":detail,"fix":fix,"status":"Open"})
     tls=intelligence.get("ssl_certificate") or {}

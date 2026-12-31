@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { BookOpen, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { analyzeSingleFinding } from '../api';
 import { SeverityBadge } from './SeverityBadge';
 
@@ -10,6 +10,7 @@ export function FindingModal({
   onClose,
   onStatusChange,
   onFindingUpdated,
+  onStudyThreat,
   activeModel,
   ollamaUrl,
 }) {
@@ -110,6 +111,18 @@ export function FindingModal({
               </select>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onStudyThreat && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    onClose();
+                    onStudyThreat(finding.rule_id);
+                  }}
+                >
+                  <BookOpen size={13} /> Study Threat &amp; Proof
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"

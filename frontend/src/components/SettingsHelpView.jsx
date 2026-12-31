@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Check, CircleHelp, Settings, ShieldCheck } from 'lucide-react';
 
 export function SettingsView({
+  mode,
+  setMode,
   ollamaUrl,
   setOllamaUrl,
   activeModel,
@@ -31,20 +33,42 @@ export function SettingsView({
             <span /> WORKSPACE CONFIGURATION
           </div>
           <h1>Settings</h1>
-          <p>Configure your loopback Ollama endpoint, active model tag, and default Web Check OSINT options.</p>
+          <p>Switch between Simple (Low Floor) and Advanced (High Ceiling) mode, and configure your local Ollama endpoint.</p>
         </div>
       </div>
 
-      <form className="panel" style={{ maxWidth: 720 }} onSubmit={submit}>
+      <form className="panel" style={{ maxWidth: 740 }} onSubmit={submit}>
         <div className="panel-head">
           <div>
-            <h3>Local engine & scanner preferences</h3>
+            <h3>Experience level &amp; local engine preferences</h3>
             <p>All AI requests are strictly restricted to loopback addresses by backend validation</p>
           </div>
           <Settings size={17} color="#7dd3fc" />
         </div>
 
         <div style={{ display: 'grid', gap: 14 }}>
+          <div>
+            <label style={{ fontSize: 11, color: '#8496ae', display: 'block', marginBottom: 6 }}>
+              Workspace Mode (Low Floor / High Ceiling)
+            </label>
+            <div className="mode-switch" style={{ maxWidth: 320 }}>
+              <button
+                type="button"
+                className={mode === 'simple' ? 'active-simple' : ''}
+                onClick={() => setMode('simple')}
+              >
+                Simple (Beginner)
+              </button>
+              <button
+                type="button"
+                className={mode === 'advanced' ? 'active-advanced' : ''}
+                onClick={() => setMode('advanced')}
+              >
+                Advanced (Pro)
+              </button>
+            </div>
+          </div>
+
           <div>
             <label style={{ fontSize: 11, color: '#8496ae', display: 'block', marginBottom: 5 }}>
               Ollama Loopback Endpoint
@@ -96,15 +120,15 @@ export function SettingsView({
 
 export function HelpDocsView() {
   const stack = [
-    ['Frontend', 'React 19 + Vite', 'Unified security operations dashboard'],
-    ['UI', 'Lucide React', 'Icons and risk distribution visualizations'],
-    ['Backend', 'Python + FastAPI', 'Website, ZIP, Lab, AI & Report REST API'],
-    ['Database', 'SQLite', 'Persistent scan history and normalized findings register'],
-    ['HTTP', 'HTTPX', 'Async SSRF-guarded website requests, OSINT, HF Hub & Ollama'],
-    ['Validation', 'Pydantic', 'Strict validation for scan inputs, AI requests & findings'],
-    ['AI', 'Ollama', 'Local defensive explanations, fixes & structured JSON hypotheses'],
-    ['Reports', 'ReportLab PDF', 'Multi-page PDF export alongside JSON & Markdown'],
-    ['Testing', 'Pytest', 'Automated backend validation, scanner, DB & PDF tests'],
+    ['Frontend', 'React 19 + Vite', 'Low-floor/High-ceiling security dashboard'],
+    ['UI', 'Lucide React', 'Icons and SVG severity visualizations'],
+    ['Backend', 'Python + FastAPI', 'Website, ZIP, Threat Lab, CVE & AI REST API'],
+    ['Database', 'SQLite', 'Scan history, findings register & custom threats'],
+    ['HTTP', 'HTTPX', 'SSRF-guarded site checks, NVD/OSV CVE, HF Hub & Ollama'],
+    ['Validation', 'Pydantic', 'Strict validation for scan inputs, CVEs & AI requests'],
+    ['AI', 'Ollama', 'Simple or technical explanations & structured JSON review'],
+    ['Reports', 'ReportLab', 'Multi-page PDF export alongside Markdown & JSON'],
+    ['Testing', 'Pytest', 'Automated backend validation, scanner, CVE & PDF tests'],
   ];
 
   return (
@@ -112,15 +136,15 @@ export function HelpDocsView() {
       <div className="page-heading">
         <div>
           <div className="eyebrow">
-            <span /> ARCHITECTURE & SAFETY SCOPE
+            <span /> ARCHITECTURE &amp; LEARNING GUIDE
           </div>
-          <h1>Unified platform documentation</h1>
-          <p>How Web Check, Hackend_26, VulnAI, and Hackend_2026 combine into one defensive security stack.</p>
+          <h1>Platform Guide &amp; Stack</h1>
+          <p>How Simple vs. Advanced mode, the Threat Study Lab, combined History &amp; Reports, HF Safety Checks, and CVE Intelligence work.</p>
         </div>
       </div>
 
       <div className="two-col">
-        <div className="panel">
+        <div className="panel" style={{ marginTop: 0 }}>
           <div className="panel-head">
             <div>
               <h3>Unified technology stack</h3>
@@ -150,19 +174,20 @@ export function HelpDocsView() {
           </div>
         </div>
 
-        <div className="panel">
+        <div className="panel" style={{ marginTop: 0 }}>
           <div className="panel-head">
             <div>
-              <h3>Safety boundaries & merged modules</h3>
-              <p>Authorized defensive security assessment only</p>
+              <h3>Key design highlights</h3>
+              <p>Built for beginners and security professionals alike</p>
             </div>
             <ShieldCheck size={17} color="#34d399" />
           </div>
           <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 10, fontSize: 12.5, lineHeight: 1.55, color: '#bfd0e6' }}>
-            <li><b>Web Check Intelligence:</b> Passive HTTP headers, CSP audit, HSTS preload, 30+ WAF signatures, per-cookie flags, TLS certificate inspection, DNS/DNSSEC/CAA, MX/SPF/DMARC, mixed content, SRI, security.txt, and optional RDAP WHOIS + crt.sh CT subdomains.</li>
-            <li><b>SSRF Protection:</b> All website targets and redirect hops are resolved and validated to permit public global IP addresses only; private/loopback targets are blocked.</li>
-            <li><b>Software ZIP Scanner (Hackend_26):</b> Bounded in-memory inspection (20 MB, 500 files, 1 MB/file) detecting secrets, private keys, unsafe deserialization, and manifests without extracting or executing code.</li>
-            <li><b>Vulnerability Lab & AI Control Center (VulnAI):</b> Seeded educational lab samples, deterministic static rules, structured JSON AI hypotheses, and live Hugging Face GGUF model discovery.</li>
+            <li><b>Low Floor / High Ceiling Mode:</b> Toggle <b>Simple</b> for plain-English safety scores, guided fixes, and beginner AI summaries, or <b>Advanced</b> for full Web Check header/TLS/DNS/OSINT modules, custom code inspection, and CWE/CVE telemetry.</li>
+            <li><b>Vulnerability Lab (Threat Study):</b> Explains website threats in everyday English with Threat Name, Description, harmless Threat Proof, and Copyable Fix, plus an expandable SQLite catalog for adding new common threats.</li>
+            <li><b>Combined History &amp; Reports:</b> Browse past runs on the left and instantly preview/download PDF, Markdown, or JSON reports on the right.</li>
+            <li><b>HF Safety &amp; PC Fit:</b> Flags pickle execution risk (<code>.bin</code>/<code>.pt</code> vs GGUF/Safetensors), custom <code>.py</code> files, and compares model memory needs against your live RAM/VRAM.</li>
+            <li><b>CVE Intelligence:</b> Maps findings to CWE/OWASP classes and runs live NIST NVD CVE 2.0 and OSV.dev dependency checks on demand.</li>
           </ul>
         </div>
       </div>

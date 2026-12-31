@@ -20,6 +20,10 @@ export function fetchHealth() {
   return request('/api/health');
 }
 
+export function fetchSystemCompatibility() {
+  return request('/api/system/compatibility');
+}
+
 export function runWebsiteScan(url, authorized, includeExternalOsint = false) {
   return request('/api/scan', {
     method: 'POST',
@@ -40,6 +44,21 @@ export function runSoftwareZipScan(file, authorized) {
 
 export function fetchLabTargets() {
   return request('/api/lab/targets');
+}
+
+export function fetchLabThreats() {
+  return request('/api/lab/threats');
+}
+
+export function createLabThreat(payload) {
+  return request('/api/lab/threats', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteLabThreat(dbId) {
+  return request(`/api/lab/threats/${dbId}`, { method: 'DELETE' });
 }
 
 export function runCodeScan({ targetId, name, filename, code, authorized }) {
@@ -86,13 +105,33 @@ export function updateFindingStatus(findingId, status) {
   });
 }
 
-export function explainScan(scanId, { model, baseUrl, temperature = 0.2, maxTokens = 1024 } = {}) {
+export function fetchCveCorrelation(scanId) {
+  const qs = scanId ? `?scan_id=${encodeURIComponent(String(scanId))}` : '';
+  return request(`/api/cve/correlate${qs}`);
+}
+
+export function searchNvdCves(query, limit = 8) {
+  return request('/api/cve/search', {
+    method: 'POST',
+    body: JSON.stringify({ query, limit }),
+  });
+}
+
+export function checkOsvDependencies(packages) {
+  return request('/api/cve/osv', {
+    method: 'POST',
+    body: JSON.stringify({ packages }),
+  });
+}
+
+export function explainScan(scanId, { model, baseUrl, mode = 'simple', temperature = 0.2, maxTokens = 1024 } = {}) {
   return request('/api/ai/explain', {
     method: 'POST',
     body: JSON.stringify({
       scan_id: scanId,
       model: model || undefined,
       base_url: baseUrl || undefined,
+      mode,
       temperature,
       max_tokens: maxTokens,
     }),

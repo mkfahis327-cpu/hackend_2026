@@ -2,9 +2,8 @@ import React from 'react';
 import {
   ArrowUpRight,
   Bot,
-  ChevronDown,
   CircleHelp,
-  FileText,
+  FlaskConical,
   Globe2,
   History,
   LayoutDashboard,
@@ -18,10 +17,10 @@ import {
 const WORKSPACE_NAV = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'website', label: 'Website scanner', icon: Globe2 },
-  { id: 'software', label: 'Software & Lab', icon: PackageSearch },
-  { id: 'findings', label: 'Findings', icon: ListChecks, showCount: true },
-  { id: 'history', label: 'Scan history', icon: History },
-  { id: 'reports', label: 'Reports', icon: FileText },
+  { id: 'lab', label: 'Vulnerability Lab', icon: FlaskConical },
+  { id: 'software', label: 'Software & Code', icon: PackageSearch },
+  { id: 'findings', label: 'Findings & CVE', icon: ListChecks, showCount: true },
+  { id: 'history', label: 'History & Reports', icon: History },
   { id: 'ai', label: 'AI & HF Hub', icon: Bot },
 ];
 
@@ -33,6 +32,8 @@ export function Sidebar({
   findingsCount,
   aiStatus,
   activeModel,
+  mode,
+  setMode,
 }) {
   return (
     <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
@@ -51,13 +52,28 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className="workspace">
-        <div className="workspace-avatar">H</div>
-        <div>
-          <b>Unified Workspace</b>
-          <small>Web Check · VulnAI · Lab</small>
+      <div style={{ marginBottom: 14 }}>
+        <div className="nav-label" style={{ paddingBottom: 6 }}>
+          EXPERIENCE LEVEL ({mode === 'simple' ? 'LOW FLOOR' : 'HIGH CEILING'})
         </div>
-        <ChevronDown size={15} />
+        <div className="mode-switch" role="group" aria-label="Interface complexity mode">
+          <button
+            type="button"
+            className={mode === 'simple' ? 'active-simple' : ''}
+            onClick={() => setMode('simple')}
+            title="Plain English, guided summaries & learning links"
+          >
+            Simple
+          </button>
+          <button
+            type="button"
+            className={mode === 'advanced' ? 'active-advanced' : ''}
+            onClick={() => setMode('advanced')}
+            title="Full headers, protocols, CVE/CWE, OSINT & raw telemetry"
+          >
+            Advanced
+          </button>
+        </div>
       </div>
 
       <div className="nav-label">SECURITY WORKSPACE</div>
@@ -129,10 +145,10 @@ export function Sidebar({
           </button>
         </div>
         <div className="profile">
-          <div className="profile-avatar">SA</div>
+          <div className="profile-avatar">{mode === 'simple' ? 'BG' : 'PRO'}</div>
           <div>
-            <b>Security Analyst</b>
-            <small>Local defensive mode</small>
+            <b>{mode === 'simple' ? 'Beginner Mode' : 'Analyst Mode'}</b>
+            <small>{mode === 'simple' ? 'Plain-English guidance' : 'Deep technical insights'}</small>
           </div>
         </div>
       </div>

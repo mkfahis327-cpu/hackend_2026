@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Code2,
   Download,
-  FlaskConical,
   PackageSearch,
   Play,
   RefreshCw,
@@ -21,20 +21,22 @@ import {
 import { SeverityBadge } from './SeverityBadge';
 
 export function SoftwareLabView({
+  mode,
   activeModel,
   ollamaUrl,
   onScanCreated,
   onSelectFinding,
+  onGoToFindingsCve,
 }) {
-  const [mode, setMode] = useState('zip');
+  const [tab, setTab] = useState('zip');
   const [zipFile, setZipFile] = useState(null);
   const [zipAuthorized, setZipAuthorized] = useState(false);
-  const [labTargets, setLabTargets] = useState([]);
-  const [selectedLabId, setSelectedLabId] = useState('');
+  const [codeSamples, setCodeSamples] = useState([]);
+  const [selectedSampleId, setSelectedSampleId] = useState('');
   const [customName, setCustomName] = useState('Custom Code Snippet');
   const [customFilename, setCustomFilename] = useState('snippet.ts');
   const [customCode, setCustomCode] = useState('');
-  const [labAuthorized, setLabAuthorized] = useState(true);
+  const [codeAuthorized, setCodeAuthorized] = useState(true);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -43,9 +45,9 @@ export function SoftwareLabView({
     fetchLabTargets()
       .then((d) => {
         const list = d.targets || [];
-        setLabTargets(list);
+        setCodeSamples(list);
         if (list.length > 0) {
-          setSelectedLabId(list[0].id);
+          setSelectedSampleId(list[0].id);
           setCustomName(list[0].name);
           setCustomFilename(list[0].filename);
           setCustomCode(list[0].code);
@@ -54,8 +56,8 @@ export function SoftwareLabView({
       .catch(() => {});
   }, []);
 
-  function selectLabTarget(targetObj) {
-    setSelectedLabId(targetObj.id);
+  function selectSample(targetObj) {
+    setSelectedSampleId(targetObj.id);
     setCustomName(targetObj.name);
     setCustomFilename(targetObj.filename);
     setCustomCode(targetObj.code);
@@ -78,16 +80,16 @@ export function SoftwareLabView({
   }
 
   async function handleCodeScan() {
-    if (!customCode.trim() || !labAuthorized) return;
+    if (!customCode.trim() || !codeAuthorized) return;
     setError('');
     setBusy('code');
     try {
       const data = await runCodeScan({
-        targetId: selectedLabId || null,
+        targetId: selectedSampleId || null,
         name: customName,
         filename: customFilename,
         code: customCode,
-        authorized: labAuthorized,
+        authorized: codeAuthorized,
       });
       setResult(data);
       onScanCreated?.(data);
@@ -106,6 +108,7 @@ export function SoftwareLabView({
       const res = await explainScan(result.id, {
         model: activeModel || undefined,
         baseUrl: ollamaUrl || undefined,
+        mode,
       });
       setResult((prev) => ({ ...prev, ai_analysis: res.explanation, ai_model: res.model }));
     } catch (err) {
@@ -120,44 +123,48 @@ export function SoftwareLabView({
       <div className="page-heading">
         <div>
           <div className="eyebrow">
-            <span /> STATIC CODE & VULNERABILITY LAB
+            <span /> {mode === 'simple' ? 'SAFE SOURCE CODE CHECKER' : 'STATIC ZIP & SOURCE CODE AUDITOR'}
           </div>
-          <h1>Software ZIP & Vulnerability Lab</h1>
+          <h1>Software &amp; Code Scanner</h1>
           <p>
-            Combines Hackend_26 bounded in-memory ZIP archive scanning with VulnAI&apos;s interactive Vulnerability Lab and deterministic static rules.
+            {mode === 'simple'
+              ? 'Upload a .zip of your project to check for leaked passwords/keys and risky patterns—nothing is ever executed.'
+              : 'Bounded in-memory ZIP analysis (20 MB / 500 files), dependency manifest parsing for OSV.dev CVE checks, and custom snippet rule scanning.'}
           </p>
         </div>
-        <div className="tab-bar" style={{ marginBottom: 0, borderBottom: 0, paddingBottom: 0 }}>
-          <button
-            type="button"
-            className={`tab-btn ${mode === 'zip' ? 'active' : ''}`}
-            onClick={() => setMode('zip')}
-          >
-            <PackageSearch size={14} /> ZIP Archive Scanner
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${mode === 'lab' ? 'active' : ''}`}
-            onClick={() => setMode('lab')}
-          >
-            <FlaskConical size={14} /> Vulnerability Lab & Code
-          </button>
-        </div>
+        {mode === 'advanced' && (
+          <div className="tab-bar" style={{ marginBottom: 0, borderBottom: 0, paddingBottom: 0 }}>
+            <button
+              type="button"
+              className={`tab-btn ${tab === 'zip' ? 'active' : ''}`}
+              onClick={() => setTab('zip')}
+            >
+              <PackageSearch size={14} /> ZIP Archive Scanner
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${tab === 'code' ? 'active' : ''}`}
+              onClick={() => setTab('code')}
+            >
+              <Code2 size={14} /> Code Snippet Inspector
+            </button>
+          </div>
+        )}
       </div>
 
-      {mode === 'zip' ? (
+      {tab === 'zip' || mode === 'simple' ? (
         <form className="panel" onSubmit={handleZipScan}>
           <div className="panel-head">
             <div>
               <h3>Upload software source package (.zip)</h3>
-              <p>Files are inspected in memory only (20 MB / 500 files max). Never extracted or executed.</p>
+              <p>Files are inspected strictly in memory (max 20 MB / 500 files). Uploaded code is never extracted or run.</p>
             </div>
           </div>
           <label className="upload-zone">
             <UploadCloud size={26} color="#67e8f9" />
             <b style={{ fontSize: 13 }}>{zipFile ? zipFile.name : 'Choose a .zip source-code archive'}</b>
             <span style={{ fontSize: 11, color: '#8395ad' }}>
-              Supports Python, JS/TS, Go, Java, Rust, PHP, Ruby, C#, YAML/JSON/TOML, and dependency manifests
+              Scans Python, JS/TS, Go, Java, Rust, PHP, YAML/JSON/TOML &amp; discovers requirements.txt / package.json
             </span>
             <input
               type="file"
@@ -185,23 +192,23 @@ export function SoftwareLabView({
           <div className="panel">
             <div className="panel-head">
               <div>
-                <h3>Seeded Vulnerability Lab targets</h3>
-                <p>Select an intentionally vulnerable sample or edit the code on the right</p>
+                <h3>Sample vulnerable code targets</h3>
+                <p>Select a code snippet or paste your own on the right</p>
               </div>
             </div>
             <div style={{ display: 'grid', gap: 10 }}>
-              {labTargets.map((t) => (
+              {codeSamples.map((t) => (
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => selectLabTarget(t)}
+                  onClick={() => selectSample(t)}
                   className="panel"
                   style={{
                     textAlign: 'left',
                     padding: 13,
                     marginTop: 0,
-                    background: selectedLabId === t.id ? '#11253a' : '#09111d',
-                    borderColor: selectedLabId === t.id ? '#22c5dd' : '#1d2a3d',
+                    background: selectedSampleId === t.id ? '#11253a' : '#09111d',
+                    borderColor: selectedSampleId === t.id ? '#22c5dd' : '#1d2a3d',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -222,13 +229,13 @@ export function SoftwareLabView({
           <div className="panel">
             <div className="panel-head">
               <div>
-                <h3>Code inspector</h3>
-                <p>Static educational code only — never executed</p>
+                <h3>Static code snippet inspector</h3>
+                <p>Line-by-line deterministic regex rules — never executed</p>
               </div>
               <button
                 type="button"
                 className="btn btn-scan btn-sm"
-                disabled={!customCode.trim() || !labAuthorized || !!busy}
+                disabled={!customCode.trim() || !codeAuthorized || !!busy}
                 onClick={handleCodeScan}
               >
                 {busy === 'code' ? <RefreshCw size={14} className="spin" /> : <Play size={14} />}
@@ -254,16 +261,16 @@ export function SoftwareLabView({
               rows={13}
               value={customCode}
               onChange={(e) => {
-                setSelectedLabId('');
+                setSelectedSampleId('');
                 setCustomCode(e.target.value);
               }}
-              placeholder="Paste source code to scan with deterministic static rules..."
+              placeholder="Paste source code to inspect..."
             />
             <label className="authorization" style={{ marginTop: 10 }}>
               <input
                 type="checkbox"
-                checked={labAuthorized}
-                onChange={(e) => setLabAuthorized(e.target.checked)}
+                checked={codeAuthorized}
+                onChange={(e) => setCodeAuthorized(e.target.checked)}
               />
               Authorized local inspection only.
             </label>
@@ -286,12 +293,17 @@ export function SoftwareLabView({
               <p>
                 Scan #{result.id} · {result.findings?.length || 0} finding(s)
                 {result.file_count != null ? ` · ${result.file_count} files inspected` : ''}
-                {result.dependency_manifests?.length
-                  ? ` · Manifests: ${result.dependency_manifests.map((m) => m.file).join(', ')}`
+                {result.parsed_dependencies?.length
+                  ? ` · ${result.parsed_dependencies.length} dependencies extracted`
                   : ''}
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {result.parsed_dependencies?.length > 0 && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={onGoToFindingsCve}>
+                  Check Package CVEs
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"

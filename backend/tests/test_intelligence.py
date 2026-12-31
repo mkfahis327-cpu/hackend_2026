@@ -187,3 +187,106 @@ def test_website_scan_persistence_findings_status_and_reports(isolated_client, m
     del_resp = isolated_client.delete(f"/api/scans/{scan_id}")
     assert del_resp.status_code == 200
     assert isolated_client.get(f"/api/scans/{scan_id}").status_code == 404
+
+
+def test_threat_study_lab_catalog_and_custom_threats(isolated_client):
+    resp = isolated_client.get("/api/lab/threats")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["threats"]) >= 10
+    assert "WEB-HDR-01" in body["rule_to_threat"]
+    for t in body["threats"]:
+        assert t["name"]
+        assert t["simple_description"]
+        assert t["threat_proof"]
+        assert t["fix_summary"]
+
+    # Create a new emerging common threat in SQLite
+    create_resp = isolated_client.post(
+        "/api/lab/threats",
+        json={
+            "name": "Open Redirect in Login Callback",
+            "category": "Common & Emerging Threats",
+            "severity": "Medium",
+            "simple_description": "Attackers change the next= URL so users leave your site after logging in.",
+            "threat_proof": "GET /login?next=https://evil.test -> 302 Location: https://evil.test",
+            "fix_summary": "Only allow relative paths starting with '/' or domains in an allowlist.",
+            "fix_snippet": "if not url.startswith('/'): raise ValueError('Invalid redirect')",
+            "cwe_id": "CWE-601",
+            "owasp_category": "A01:2021 Broken Access Control",
+        },
+    )
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["is_custom"] is True
+
+    after_list = isolated_client.get("/api/lab/threats").json()["threats"]
+    assert any(item["id"] == created["id"] for item in after_list)
+
+    del_resp = isolated_client.delete(f"/api/lab/threats/{created['db_id']}")
+    assert del_resp.status_code == 200
+
+
+def test_cve_correlation_and_mocked_nvd_and_osv(isolated_client, monkeypatch):
+    # Create a lab scan so findings exist for CWE correlation
+    scan_resp = isolated_client.post(
+        "/api/scans/code",
+        json={
+            "name": "SQL Test",
+            "filename": "db.ts",
+            "code": 'const q = "SELECT * FROM users WHERE name = " + user;',
+            "authorized": True,
+        },
+    )
+    assert scan_resp.status_code == 200
+    scan_id = scan_resp.json()["id"]
+
+    corr = isolated_client.get("/api/cve/correlate", params={"scan_id": scan_id})
+    assert corr.status_code == 200
+    cwes = {m["cwe"] for m in corr.json()["cwe_mappings"]}
+    assert "CWE-89" in cwes
+
+    async def fake_nvd(query: str, limit: int = 8):
+        return {
+            "source": "NIST NVD API 2.0",
+            "query": query,
+            "total_results": 1,
+            "items": [
+                {
+                    "id": "CVE-2024-0001",
+                    "cvss_score": 8.6,
+                    "severity": "High",
+                    "cwes": ["CWE-89"],
+                    "description": "Sample SQL injection advisory.",
+                    "nvd_url": "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+                }
+            ],
+        }
+
+    async def fake_osv(packages: list[dict]):
+        return {
+            "source": "OSV.dev",
+            "results": [
+                {
+                    "name": packages[0]["name"],
+                    "version": packages[0].get("version"),
+                    "ecosystem": packages[0]["ecosystem"],
+                    "vuln_count": 1,
+                    "vulns": [{"id": "GHSA-1234", "summary": "Sample advisory", "url": "https://osv.dev/vulnerability/GHSA-1234"}],
+                }
+            ],
+        }
+
+    monkeypatch.setattr("app.main.search_nvd_cves", fake_nvd)
+    monkeypatch.setattr("app.main.query_osv_dependencies", fake_osv)
+
+    nvd_resp = isolated_client.post("/api/cve/search", json={"query": "SQL injection", "limit": 5})
+    assert nvd_resp.status_code == 200
+    assert nvd_resp.json()["items"][0]["id"] == "CVE-2024-0001"
+
+    osv_resp = isolated_client.post(
+        "/api/cve/osv",
+        json={"packages": [{"name": "requests", "version": "2.31.0", "ecosystem": "PyPI"}]},
+    )
+    assert osv_resp.status_code == 200
+    assert osv_resp.json()["results"][0]["vuln_count"] == 1

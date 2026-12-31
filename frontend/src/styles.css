@@ -49,6 +49,42 @@ code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Con
 .workspace small, .profile small { display: block; color: #8290a8; font-size: 10px; margin-top: 2px; }
 .workspace > svg { margin-left: auto; color: #8290a8; }
 
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  background: #080f1c;
+  border: 1px solid #1e2d43;
+  border-radius: 8px;
+}
+.mode-switch button {
+  border: 0;
+  background: transparent;
+  color: #8496ae;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 6px;
+  transition: background .15s, color .15s;
+}
+.mode-switch button.active-simple { background: #143b37; color: #5ee0b4; }
+.mode-switch button.active-advanced { background: #12334b; color: #7eeaff; }
+
+.grade-badge {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.grade-badge.good { background: #12372f; color: #5ee0b4; border: 1px solid #226656; }
+.grade-badge.warn { background: #3b2d17; color: #fbbf24; border: 1px solid #725423; }
+.grade-badge.bad { background: #3d1d29; color: #fb7185; border: 1px solid #782b44; }
+
 .nav-label { font-size: 9px; letter-spacing: 1.5px; font-weight: 700; color: #63718a; padding: 0 10px 8px; }
 .sidebar nav { display: grid; gap: 3px; }
 .sidebar nav button {

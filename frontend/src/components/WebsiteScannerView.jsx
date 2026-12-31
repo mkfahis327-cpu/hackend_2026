@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   Download,
   FileText,
@@ -18,6 +19,7 @@ import { reportUrl } from '../api';
 import { SeverityBadge } from './SeverityBadge';
 
 export function WebsiteScannerView({
+  mode,
   target,
   setTarget,
   authorized,
@@ -29,6 +31,7 @@ export function WebsiteScannerView({
   error,
   scan,
   onSelectFinding,
+  onStudyThreat,
   onExplainScan,
   explaining,
 }) {
@@ -41,25 +44,29 @@ export function WebsiteScannerView({
       <div className="page-heading">
         <div>
           <div className="eyebrow">
-            <span /> WEB CHECK PASSIVE INTELLIGENCE
+            <span /> {mode === 'simple' ? 'PLAIN-ENGLISH WEBSITE CHECKUP' : 'WEB CHECK PASSIVE INTELLIGENCE'}
           </div>
           <h1>Website security scanner</h1>
           <p>
-            Inspect HTTP headers, CSP directives, HSTS preload, cookies, WAF signatures, TLS certificates, DNS/DNSSEC, Email posture, privacy, and optional RDAP/CT OSINT.
+            {mode === 'simple'
+              ? 'Check your website for encryption, browser shields, safe cookies, and email spoofing protection.'
+              : 'Inspect HTTP headers, CSP directives, HSTS preload, cookies, WAF signatures, TLS certificates, DNS/DNSSEC, Email posture, privacy, and optional RDAP/CT OSINT.'}
           </p>
         </div>
         {scan?.id && scan.scan_type === 'website' && (
           <div className="heading-actions">
             <button type="button" className="btn btn-primary" disabled={explaining} onClick={onExplainScan}>
               {explaining ? <RefreshCw size={14} className="spin" /> : <Sparkles size={14} />}
-              {explaining ? 'Analyzing…' : 'Explain with Ollama'}
+              {explaining ? 'Analyzing…' : mode === 'simple' ? 'Explain Simply' : 'Explain with Ollama'}
             </button>
             <a className="btn btn-outline" href={reportUrl(scan.id, 'pdf')} target="_blank" rel="noreferrer">
               <Download size={14} /> PDF
             </a>
-            <a className="btn btn-ghost" href={reportUrl(scan.id, 'json')} target="_blank" rel="noreferrer">
-              <FileText size={14} /> JSON
-            </a>
+            {mode === 'advanced' && (
+              <a className="btn btn-ghost" href={reportUrl(scan.id, 'json')} target="_blank" rel="noreferrer">
+                <FileText size={14} /> JSON
+              </a>
+            )}
           </div>
         )}
       </div>
@@ -83,15 +90,17 @@ export function WebsiteScannerView({
               <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} />
               I own this target or have explicit authorization to assess it.
             </label>
-            <label className="authorization">
-              <input type="checkbox" checked={includeOsint} onChange={(e) => setIncludeOsint(e.target.checked)} />
-              Enable external OSINT (RDAP WHOIS, crt.sh subdomains & DoH DNS)
-            </label>
+            {mode === 'advanced' && (
+              <label className="authorization">
+                <input type="checkbox" checked={includeOsint} onChange={(e) => setIncludeOsint(e.target.checked)} />
+                Enable external OSINT (RDAP WHOIS, crt.sh subdomains &amp; DoH DNS)
+              </label>
+            )}
           </div>
         </div>
         <button type="submit" className="btn btn-scan" disabled={busy || !authorized}>
           {busy ? <RefreshCw className="spin" size={16} /> : <Search size={16} />}
-          {busy ? 'Scanning…' : 'Run assessment'}
+          {busy ? 'Scanning…' : mode === 'simple' ? 'Check site' : 'Run assessment'}
         </button>
       </form>
 
@@ -105,10 +114,86 @@ export function WebsiteScannerView({
       {!intel ? (
         <div className="panel" style={{ marginTop: 15 }}>
           <div className="empty-state">
-            Run a website assessment above to populate all Web Check security, TLS, DNS, email, privacy, and surface intelligence modules.
+            Run a website check above to inspect security posture, threats, and fixes.
           </div>
         </div>
+      ) : mode === 'simple' ? (
+        /* SIMPLE MODE: Beginner-friendly 5-pillar card + plain-English findings */
+        <div style={{ display: 'grid', gap: 15, marginTop: 15 }}>
+          <div className="panel">
+            <div className="panel-head">
+              <div>
+                <h3>Website safety checkup for {scan.target}</h3>
+                <p>Easy-to-read summary of your website&apos;s main defenses</p>
+              </div>
+              <span className="pill good">HTTP {scan.status_code}</span>
+            </div>
+            <div className="intel-checks">
+              {[
+                ['HTTPS Lock', scan.checks?.https, 'Encrypts traffic between visitors and your server'],
+                ['Script Shield (CSP)', scan.checks?.csp, 'Helps block injected scripts'],
+                ['HTTPS Reminder (HSTS)', scan.checks?.hsts, 'Tells browsers never to downgrade to HTTP'],
+                ['Frame Shield', scan.checks?.x_frame, 'Stops invisible clickjacking frames'],
+              ].map(([label, ok, hint]) => (
+                <div key={label} title={hint}>
+                  <span className={ok ? 'check-good' : 'check-bad'}>{ok ? '✓' : '!'}</span>
+                  <b>{label}</b>
+                  <small>{ok ? 'Protected' : 'Needs attention'}</small>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <div>
+                <h3>What we found ({findings.length})</h3>
+                <p>Click &ldquo;Study Threat &amp; Proof&rdquo; on any item to learn about it in simple English inside the Vulnerability Lab</p>
+              </div>
+            </div>
+            {findings.length === 0 ? (
+              <div className="empty-state">
+                <Check size={18} /> No issues found by our passive safety checks.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gap: 10 }}>
+                {findings.map((f, idx) => (
+                  <div key={f.id || idx} className="panel" style={{ marginTop: 0, padding: 13, background: '#09111d' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
+                      <b style={{ fontSize: 13, color: '#e9f2fc' }}>{f.title}</b>
+                      <SeverityBadge value={f.severity} />
+                    </div>
+                    <p style={{ margin: '6px 0 10px', fontSize: 12, color: '#9ab0c7', lineHeight: 1.55 }}>
+                      <b>What to do:</b> {f.fix}
+                    </p>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => onStudyThreat(f.rule_id)}>
+                        <BookOpen size={12} /> Study Threat &amp; Proof
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelectFinding(f)}>
+                        Inspect details
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {scan?.ai_analysis && (
+            <div className="panel">
+              <div className="panel-head">
+                <div>
+                  <h3>Plain-English AI Explanation ({scan.ai_model})</h3>
+                  <p>Generated locally by Ollama</p>
+                </div>
+              </div>
+              <pre className="code-box">{scan.ai_analysis}</pre>
+            </div>
+          )}
+        </div>
       ) : (
+        /* ADVANCED MODE: Full Web Check 5-tab workbench */
         <>
           <div className="panel" style={{ marginTop: 15 }}>
             <div className="tab-bar">
@@ -152,7 +237,7 @@ export function WebsiteScannerView({
                 </div>
 
                 <div className="two-col">
-                  <div className="panel" style={{ background: '#09111d' }}>
+                  <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                     <div className="panel-head">
                       <div>
                         <h3>Security headers matrix</h3>
@@ -179,10 +264,10 @@ export function WebsiteScannerView({
                     </div>
                   </div>
 
-                  <div className="panel" style={{ background: '#09111d' }}>
+                  <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                     <div className="panel-head">
                       <div>
-                        <h3>Cookie security & HSTS detail</h3>
+                        <h3>Cookie security &amp; HSTS detail</h3>
                         <p>{intel.security_headers?.hsts?.verdict}</p>
                       </div>
                     </div>
@@ -219,19 +304,19 @@ export function WebsiteScannerView({
 
             {intelTab === 'tls' && (
               <div className="two-col">
-                <div className="panel" style={{ background: '#09111d' }}>
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                   <div className="panel-head">
                     <div>
-                      <h3>TLS certificate & handshake</h3>
+                      <h3>TLS certificate &amp; handshake</h3>
                       <p>Peer certificate inspection via Python SSL</p>
                     </div>
                   </div>
                   <pre className="code-box">{JSON.stringify(intel.ssl_certificate || {}, null, 2)}</pre>
                 </div>
-                <div className="panel" style={{ background: '#09111d' }}>
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                   <div className="panel-head">
                     <div>
-                      <h3>HTTP & redirect chain</h3>
+                      <h3>HTTP &amp; redirect chain</h3>
                       <p>Recorded hop-by-hop with SSRF validation</p>
                     </div>
                   </div>
@@ -244,10 +329,10 @@ export function WebsiteScannerView({
 
             {intelTab === 'dns' && (
               <div className="two-col">
-                <div className="panel" style={{ background: '#09111d' }}>
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                   <div className="panel-head">
                     <div>
-                      <h3>DNS, DNSSEC & CAA</h3>
+                      <h3>DNS, DNSSEC &amp; CAA</h3>
                       <p>Engine: {intel.dns_records?.engine || 'standard'}</p>
                     </div>
                   </div>
@@ -255,7 +340,7 @@ export function WebsiteScannerView({
                     {JSON.stringify({ ip_info: intel.ip_info, dns_security: intel.dns_security, dns_records: intel.dns_records }, null, 2)}
                   </pre>
                 </div>
-                <div className="panel" style={{ background: '#09111d' }}>
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
                   <div className="panel-head">
                     <div>
                       <h3>Email posture (MX / SPF / DMARC)</h3>
@@ -268,57 +353,55 @@ export function WebsiteScannerView({
             )}
 
             {intelTab === 'surface' && (
-              <div style={{ display: 'grid', gap: 14 }}>
-                <div className="two-col">
-                  <div className="panel" style={{ background: '#09111d' }}>
-                    <div className="panel-head">
-                      <div>
-                        <h3>Technology & privacy signals</h3>
-                        <p>Tech stack, third-party trackers, mixed content, and SRI checks</p>
-                      </div>
+              <div className="two-col">
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
+                  <div className="panel-head">
+                    <div>
+                      <h3>Technology &amp; privacy signals</h3>
+                      <p>Tech stack, third-party trackers, mixed content, and SRI checks</p>
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                      {(intel.tech_stack || []).length ? (
-                        intel.tech_stack.map((t) => <span key={t} className="pill good">{t}</span>)
-                      ) : (
-                        <span className="pill">No common frontend/server signature matched</span>
-                      )}
-                    </div>
-                    <pre className="code-box">
-                      {JSON.stringify(
-                        {
-                          trackers: intel.trackers,
-                          mixed_content: intel.mixed_content,
-                          external_scripts_without_sri: intel.external_scripts_without_sri,
-                          missing_crossorigin_sri: intel.missing_crossorigin_sri,
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
                   </div>
-                  <div className="panel" style={{ background: '#09111d' }}>
-                    <div className="panel-head">
-                      <div>
-                        <h3>Surface, SEO & OSINT</h3>
-                        <p>security.txt, robots.txt, sitemap, RDAP WHOIS & CT subdomains</p>
-                      </div>
-                    </div>
-                    <pre className="code-box">
-                      {JSON.stringify(
-                        {
-                          page_metadata: intel.page_metadata,
-                          security_txt: intel.security_txt,
-                          crawl_rules_status: intel.crawl_rules?.status,
-                          sitemap_count: intel.sitemap?.urls?.length || 0,
-                          linked_pages_count: intel.linked_pages?.length || 0,
-                          osint: intel.osint,
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                    {(intel.tech_stack || []).length ? (
+                      intel.tech_stack.map((t) => <span key={t} className="pill good">{t}</span>)
+                    ) : (
+                      <span className="pill">No common frontend/server signature matched</span>
+                    )}
                   </div>
+                  <pre className="code-box">
+                    {JSON.stringify(
+                      {
+                        trackers: intel.trackers,
+                        mixed_content: intel.mixed_content,
+                        external_scripts_without_sri: intel.external_scripts_without_sri,
+                        missing_crossorigin_sri: intel.missing_crossorigin_sri,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+                <div className="panel" style={{ background: '#09111d', marginTop: 0 }}>
+                  <div className="panel-head">
+                    <div>
+                      <h3>Surface, SEO &amp; OSINT</h3>
+                      <p>security.txt, robots.txt, sitemap, RDAP WHOIS &amp; CT subdomains</p>
+                    </div>
+                  </div>
+                  <pre className="code-box">
+                    {JSON.stringify(
+                      {
+                        page_metadata: intel.page_metadata,
+                        security_txt: intel.security_txt,
+                        crawl_rules_status: intel.crawl_rules?.status,
+                        sitemap_count: intel.sitemap?.urls?.length || 0,
+                        linked_pages_count: intel.linked_pages?.length || 0,
+                        osint: intel.osint,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
                 </div>
               </div>
             )}
@@ -330,7 +413,7 @@ export function WebsiteScannerView({
             <div className="panel-head">
               <div>
                 <h3>Website security findings ({findings.length})</h3>
-                <p>Click any finding to inspect evidence, update SQLite status, or ask Ollama</p>
+                <p>Click any finding to inspect evidence, study its threat proof, or ask Ollama</p>
               </div>
             </div>
             {findings.length === 0 ? (

@@ -1,38 +1,345 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, Bot, Check, ChevronDown, CircleHelp, Clock3, Cpu, Database, Download, ExternalLink, FileText, Globe2, History, LayoutDashboard, LockKeyhole, Menu, Radar, RefreshCw, Search, Server, Settings, Shield, ShieldAlert, ShieldCheck, Sparkles, Target, Wifi, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bell, Menu } from 'lucide-react';
+import {
+  deleteScan,
+  explainScan,
+  fetchAiModels,
+  fetchFindings,
+  fetchHealth,
+  fetchScanDetail,
+  fetchScans,
+  runWebsiteScan,
+  updateFindingStatus,
+} from './api';
+import { AiModelsView } from './components/AiModelsView';
+import { FindingModal } from './components/FindingModal';
+import { FindingsView } from './components/FindingsView';
+import { ReportsView, ScanHistoryView } from './components/HistoryReportsView';
+import { OverviewView } from './components/OverviewView';
+import { SettingsView, HelpDocsView } from './components/SettingsHelpView';
+import { Sidebar } from './components/Sidebar';
+import { SoftwareLabView } from './components/SoftwareLabView';
+import { WebsiteScannerView } from './components/WebsiteScannerView';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-const demoFindings = [
- {id:1,title:'Missing Content-Security-Policy',category:'Security Headers',severity:'Medium',asset:'example.com',detail:'The response does not define a Content-Security-Policy header. This weakens defense-in-depth against content injection.',fix:'Define a restrictive Content-Security-Policy and gradually move inline scripts to nonces or hashes.',status:'Open'},
- {id:2,title:'Cookie missing Secure attribute',category:'Cookie Security',severity:'Low',asset:'session cookie',detail:'A cookie was observed without the Secure attribute.',fix:'Set Secure and HttpOnly where appropriate, and choose a suitable SameSite policy.',status:'Open'},
- {id:3,title:'Server technology disclosed',category:'Information Disclosure',severity:'Info',asset:'HTTP response',detail:'The response exposes server implementation details in headers.',fix:'Remove or minimize unnecessary Server and X-Powered-By headers.',status:'Review'}
-];
-const nav = [{label:'Overview',icon:LayoutDashboard},{label:'Website scanner',icon:Radar},{label:'Findings',icon:ShieldAlert},{label:'Scan history',icon:History},{label:'AI models',icon:Bot}];
-function Stat({label,value,delta,icon:Icon,tone='blue'}) { return <div className="stat-card"><div className={'stat-icon '+tone}><Icon size={19}/></div><div className="stat-copy"><span>{label}</span><strong>{value}</strong><small>{delta}</small></div></div> }
-function Severity({value}) { return <span className={'severity '+value.toLowerCase()}><i/>{value}</span> }
-export default function App(){
- const [target,setTarget]=useState('https://example.com'); const [authorized,setAuthorized]=useState(false); const [busy,setBusy]=useState(false); const [active,setActive]=useState('Overview'); const [scan,setScan]=useState(null); const [history,setHistory]=useState([]); const [findings,setFindings]=useState(demoFindings); const [error,setError]=useState(''); const [menu,setMenu]=useState(false); const [ai,setAi]=useState({available:false,model:'Not connected'});
- useEffect(()=>{fetch(API+'/api/health').then(r=>r.json()).then(d=>setAi(d.ollama||{available:false,model:'Not connected'})).catch(()=>{}); fetch(API+'/api/scans').then(r=>r.json()).then(d=>setHistory(d.items||[])).catch(()=>{});},[]);
- const counts=useMemo(()=>({critical:findings.filter(x=>x.severity==='Critical').length,high:findings.filter(x=>x.severity==='High').length,medium:findings.filter(x=>x.severity==='Medium').length,low:findings.filter(x=>x.severity==='Low').length}),[findings]);
- async function runScan(e){e?.preventDefault();setError('');setBusy(true);setActive('Overview');try{const r=await fetch(API+'/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:target,authorized})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Scan failed');setScan(d);setFindings(d.findings||[]);setHistory(h=>[d,...h].slice(0,8));}catch(err){setError(err.message+' — showing the sample dashboard until the API is running.');setScan(null);}finally{setBusy(false)}}
- async function explain(){if(!scan?.id)return;try{const r=await fetch(API+'/api/ai/explain',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scan_id:scan.id})});const d=await r.json();if(r.ok)alert(d.explanation);else alert(d.detail||'AI explanation unavailable');}catch{alert('Start the FastAPI backend and Ollama to use local AI explanations.')}}
- async function exportPdf(){if(!scan?.id){window.print();return;}window.open(API+'/api/reports/'+scan.id+'.pdf','_blank');}
- const summary=scan?.summary||{total:findings.length,critical:counts.critical,high:counts.high,medium:counts.medium,low:counts.low};
- return <div className="app-shell"><aside className={'sidebar '+(menu?'open':'')}><div className="brand"><div className="brand-mark"><Shield size={22}/></div><div><b>HACKEND<span>.</span></b><small>SECURITY INTELLIGENCE</small></div><button className="mobile-close" onClick={()=>setMenu(false)}><X/></button></div><div className="workspace"><div className="workspace-avatar">H</div><div><b>Workspace</b><small>Personal environment</small></div><ChevronDown size={15}/></div><div className="nav-label">WORKSPACE</div><nav>{nav.map(n=><button key={n.label} className={active===n.label?'active':''} onClick={()=>{setActive(n.label);setMenu(false)}}><n.icon size={18}/>{n.label}{n.label==='Findings'&&<em>{findings.length}</em>}</button>)}</nav><div className="nav-label tools-label">CONFIGURATION</div><nav><button onClick={()=>setActive('Settings')} className={active==='Settings'?'active':''}><Settings size={18}/>Settings</button><button onClick={()=>setActive('Help & docs')}><CircleHelp size={18}/>Help & docs</button></nav><div className="sidebar-bottom"><div className="local-card"><div className="local-top"><span className="pulse-dot"/>LOCAL ENGINE</div><b>{ai.available?'Ollama connected':'AI engine offline'}</b><small>{ai.model||'Connect Ollama to enable AI'}</small><button onClick={()=>setActive('AI models')}>Manage models <ArrowUpRight size={13}/></button></div><div className="profile"><div className="profile-avatar">FM</div><div><b>Security analyst</b><small>Local workspace</small></div><MoreDots/></div></div></aside>
- <main className="main"><header className="topbar"><button className="hamburger" onClick={()=>setMenu(true)}><Menu/></button><div className="crumb">Workspace <span>/</span> <b>{active}</b></div><div className="top-actions"><span className="system-status"><i/> All systems operational</span><button className="icon-btn" title="Notifications"><Bell size={18}/><i/></button><div className="top-avatar">FM</div></div></header>
- <div className="content"><div className="page-heading"><div><div className="eyebrow"><span/> SECURITY OPERATIONS CENTER</div><h1>{active==='Overview'?'Website intelligence':active}</h1><p>Understand your attack surface. Find weaknesses. Strengthen your defenses.</p></div><div className="heading-actions"><button className="btn btn-ghost" onClick={()=>setActive('Scan history')}><Clock3 size={16}/> History</button><button className="btn btn-primary" onClick={()=>document.getElementById('target-input')?.focus()}><Radar size={16}/> New assessment</button></div></div>
- <form className="scan-bar" onSubmit={runScan}><div className="scan-icon"><Globe2 size={20}/></div><div className="scan-input-wrap"><label htmlFor="target-input">TARGET URL</label><input id="target-input" value={target} onChange={e=>setTarget(e.target.value)} placeholder="https://your-domain.com" required/><label className="authorization"><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)}/> I own this website or have explicit permission to assess it.</label></div><div className="scan-mode"><span>SCAN PROFILE</span><b><ShieldCheck size={15}/> Passive assessment <ChevronDown size={14}/></b></div><button className="btn btn-scan" disabled={busy||!authorized}>{busy?<RefreshCw className="spin" size={17}/>:<Search size={17}/>} {busy?'Scanning…':'Start scan'}</button></form>
- {error&&<div className="notice"><AlertTriangle size={16}/>{error}<button onClick={()=>setError('')}><X size={15}/></button></div>}
- <div className="section-head"><div><h2>Security overview</h2><p>{scan?'Latest assessment results':'Your security posture at a glance'}</p></div><span className="updated"><span/> LIVE OVERVIEW</span></div>
- <div className="stats-grid"><Stat label="Total findings" value={summary.total??findings.length} delta="Across latest assessment" icon={ShieldAlert} tone="blue"/><Stat label="Critical & high" value={(summary.critical||0)+(summary.high||0)} delta="Requires priority review" icon={AlertTriangle} tone="red"/><Stat label="Medium risk" value={summary.medium||0} delta="Recommended to address" icon={Activity} tone="amber"/><Stat label="Low / informational" value={(summary.low||0)+(summary.info||0)} delta="Hardening opportunities" icon={Check} tone="green"/></div>
- {scan&&<section className="panel intelligence-panel"><div className="panel-head"><div><h3>Website intelligence</h3><p>Technical observations collected from the latest HTTP response</p></div><span className="scan-result-tag"><Check size={13}/> ASSESSMENT COMPLETE</span></div><div className="intel-grid"><div className="intel-item"><span>FINAL RESPONSE URL</span><b title={scan.final_url}>{scan.final_url||scan.target}</b></div><div className="intel-item"><span>HTTP STATUS</span><b>{scan.status_code||'—'}</b></div><div className="intel-item"><span>CONTENT TYPE</span><b>{scan.content_type||'Unknown'}</b></div><div className="intel-item"><span>RESPONSE HEADERS</span><b>{scan.headers_count??'—'}</b></div></div><div className="intel-checks"><div><span className={scan.checks?.https?'check-good':'check-bad'}>{scan.checks?.https?'✓':'!'}</span><b>HTTPS</b><small>{scan.checks?.https?'Detected':'Not detected'}</small></div><div><span className={scan.checks?.csp?'check-good':'check-bad'}>{scan.checks?.csp?'✓':'!'}</span><b>Content Security Policy</b><small>{scan.checks?.csp?'Detected':'Not detected'}</small></div><div><span className={scan.checks?.hsts?'check-good':'check-bad'}>{scan.checks?.hsts?'✓':'!'}</span><b>HSTS</b><small>{scan.checks?.hsts?'Detected':'Not detected'}</small></div><div><span className={scan.checks?.x_frame?'check-good':'check-bad'}>{scan.checks?.x_frame?'✓':'!'}</span><b>Frame protection</b><small>{scan.checks?.x_frame?'Detected':'Not detected'}</small></div></div><div className="intel-note"><ShieldCheck size={15}/>{scan.disclaimer||'Passive checks only. Review observations manually.'}<button className="btn btn-outline" onClick={exportPdf}><Download size={14}/> Export PDF</button></div></section>}
- {scan?.intelligence&&<section className="panel modules-panel"><div className="panel-head"><div><h3>Full website inspection</h3><p>DNS, TLS, domain surface, SEO, email and privacy observations</p></div><span className="module-count">{Object.keys(scan.intelligence).length} MODULES</span></div><div className="module-grid">{Object.entries(scan.intelligence).map(([key,value])=><details className="module-card" key={key}><summary><span>{key.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}</span><ChevronDown size={15}/></summary><pre>{JSON.stringify(value,null,2)}</pre></details>)}</div></section>}
+const SECTION_LABELS = {
+  overview: 'Overview',
+  website: 'Website scanner',
+  software: 'Software & Lab',
+  findings: 'Findings register',
+  history: 'Scan history',
+  reports: 'Security reports',
+  ai: 'AI & Hugging Face Hub',
+  settings: 'Settings',
+  help: 'Help & docs',
+};
 
+export default function App() {
+  const [active, setActive] = useState('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
 
- <div className="dashboard-grid"><section className="panel findings-panel"><div className="panel-head"><div><h3>Recent findings</h3><p>Prioritized issues detected during assessment</p></div><button className="text-button" onClick={()=>setActive('Findings')}>View all <ArrowUpRight size={14}/></button></div><div className="finding-list">{findings.slice(0,5).map(f=><div className="finding-row" key={f.id}><div className={'finding-symbol '+f.severity.toLowerCase()}><ShieldAlert size={17}/></div><div className="finding-main"><b>{f.title}</b><small>{f.category} <span>·</span> {f.asset}</small></div><Severity value={f.severity}/><button className="row-arrow" onClick={()=>alert(f.detail+'\n\nRecommendation: '+f.fix)}><ArrowUpRight size={16}/></button></div>)}</div>{findings.length===0&&<div className="empty-state">No findings in this assessment.</div>}</section>
- <section className="panel posture-panel"><div className="panel-head"><div><h3>Risk distribution</h3><p>Findings grouped by severity</p></div><button className="icon-btn subtle"><Activity size={17}/></button></div><div className="risk-total"><strong>{summary.total??findings.length}</strong><span>total observations</span></div><div className="risk-bars">{[['Critical',summary.critical||0,'critical'],['High',summary.high||0,'high'],['Medium',summary.medium||0,'medium'],['Low',summary.low||0,'low'],['Info',summary.info||0,'info']].map(([l,v,c])=><div className="risk-line" key={l}><span>{l}</span><div><i className={c} style={{width:Math.max(v?8:0,((v/(summary.total||1))*100))+'%'}}/></div><b>{v}</b></div>)}</div><div className="posture-foot"><ShieldCheck size={16}/><span>Findings are observations, not proof of exploitability.</span></div></section></div>
- <div className="bottom-grid"><section className="panel activity-panel"><div className="panel-head"><div><h3>Assessment activity</h3><p>Recent scan history</p></div><button className="text-button" onClick={()=>setActive('Scan history')}>Full history <ArrowUpRight size={14}/></button></div>{history.length?history.slice(0,4).map((h,i)=><div className="history-row" key={h.id||i}><div className="history-icon"><Globe2 size={16}/></div><div><b>{h.target||h.url||'Website assessment'}</b><small>{h.created_at?new Date(h.created_at).toLocaleString():'Recent scan'}</small></div><span className="history-count">{h.summary?.total??'—'} findings</span><Check size={15} className="history-check"/></div>):<div className="empty-state">Your completed scans will appear here.</div>}</section><section className="panel engine-panel"><div className="panel-head"><div><h3>AI analysis engine</h3><p>Private, local-first intelligence</p></div><div className="ai-icon"><Bot size={19}/></div></div><div className="engine-status"><span className={ai.available?'online':'offline'}/><b>{ai.available?'Connected':'Not connected'}</b><small>{ai.model}</small></div><p className="engine-description">Use Ollama to explain security findings, assess potential false positives, and generate remediation guidance without sending findings to a hosted AI service.</p><button className="btn btn-outline full" onClick={()=>setActive('AI models')}> <Cpu size={15}/> Configure AI engine <ArrowUpRight size={14}/></button></section></div>
- <footer><span>HACKEND <b>2026</b> · SECURITY INTELLIGENCE</span><span>Built for authorized security testing <span className="footer-dot">●</span> <a href="https://github.com/Lissy93/web-check" target="_blank" rel="noreferrer">Inspired by Web Check <ExternalLink size={11}/></a></span></footer>
- </div></main></div>
+  const [target, setTarget] = useState('https://example.com');
+  const [authorized, setAuthorized] = useState(false);
+  const [includeOsint, setIncludeOsint] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  const [error, setError] = useState('');
+
+  const [activeScan, setActiveScan] = useState(null);
+  const [findings, setFindings] = useState([]);
+  const [allFindings, setAllFindings] = useState([]);
+  const [findingsLoading, setFindingsLoading] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [selectedFinding, setSelectedFinding] = useState(null);
+
+  const [ollamaUrl, setOllamaUrl] = useState('http://127.0.0.1:11434');
+  const [aiStatus, setAiStatus] = useState({ available: false, model: 'Checking…', models: [] });
+  const [activeModel, setActiveModel] = useState('');
+
+  async function refreshHealth(customUrl) {
+    try {
+      const info = customUrl
+        ? await fetchAiModels(customUrl)
+        : (await fetchHealth()).ollama || { available: false, model: 'Ollama offline', models: [] };
+      setAiStatus(info);
+      if ((!activeModel || customUrl) && info.model && info.model !== 'Ollama offline') {
+        setActiveModel(info.model);
+      }
+    } catch {
+      setAiStatus({ available: false, model: 'Backend offline', models: [] });
+    }
+  }
+
+  async function refreshHistoryAndFindings() {
+    setFindingsLoading(true);
+    try {
+      const [scansRes, findingsRes] = await Promise.all([fetchScans(50), fetchFindings()]);
+      setHistory(scansRes.items || []);
+      setAllFindings(findingsRes.items || []);
+    } catch {
+      // Backend may still be booting
+    } finally {
+      setFindingsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshHealth();
+    refreshHistoryAndFindings();
+  }, []);
+
+  async function handleRunWebsiteScan(e) {
+    e?.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const data = await runWebsiteScan(target, authorized, includeOsint);
+      setActiveScan(data);
+      setFindings(data.findings || []);
+      await refreshHistoryAndFindings();
+    } catch (err) {
+      setError(err.message || 'Scan failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLoadScan(scanId) {
+    setError('');
+    try {
+      const detail = await fetchScanDetail(scanId);
+      setActiveScan(detail);
+      setFindings(detail.findings || []);
+      if (detail.scan_type === 'website') {
+        setTarget(detail.target || target);
+        setActive('website');
+      } else {
+        setActive('overview');
+      }
+    } catch (err) {
+      setError(err.message || 'Unable to load scan');
+    }
+  }
+
+  async function handleDeleteScan(scanId) {
+    try {
+      await deleteScan(scanId);
+      if (activeScan?.id === scanId) {
+        setActiveScan(null);
+        setFindings([]);
+      }
+      await refreshHistoryAndFindings();
+    } catch (err) {
+      setError(err.message || 'Delete failed');
+    }
+  }
+
+  async function handleExplainActiveScan() {
+    if (!activeScan?.id) return;
+    setError('');
+    setExplaining(true);
+    try {
+      const res = await explainScan(activeScan.id, {
+        model: activeModel || undefined,
+        baseUrl: ollamaUrl || undefined,
+      });
+      setActiveScan((prev) => (prev ? { ...prev, ai_analysis: res.explanation, ai_model: res.model } : prev));
+      await refreshHistoryAndFindings();
+    } catch (err) {
+      setError(err.message || 'Ollama unavailable');
+    } finally {
+      setExplaining(false);
+    }
+  }
+
+  async function handleUpdateFindingStatus(findingId, status) {
+    try {
+      const updated = await updateFindingStatus(findingId, status);
+      setFindings((prev) => prev.map((f) => (f.id === findingId ? { ...f, status: updated.status } : f)));
+      setAllFindings((prev) => prev.map((f) => (f.id === findingId ? { ...f, status: updated.status } : f)));
+      setSelectedFinding((prev) => (prev && prev.id === findingId ? { ...prev, status: updated.status } : prev));
+    } catch (err) {
+      setError(err.message || 'Status update failed');
+    }
+  }
+
+  function handleFindingUpdated(findingId, patch) {
+    setFindings((prev) => prev.map((f) => (f.id === findingId ? { ...f, ...patch } : f)));
+    setAllFindings((prev) => prev.map((f) => (f.id === findingId ? { ...f, ...patch } : f)));
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        active={active}
+        setActive={setActive}
+        menuOpen={menuOpen}
+        setMenuOpen={setMenuOpen}
+        findingsCount={allFindings.length || findings.length}
+        aiStatus={aiStatus}
+        activeModel={activeModel}
+      />
+
+      <main className="main">
+        <header className="topbar">
+          <div style={{ display: 'flex', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="hamburger"
+              onClick={() => setMenuOpen(true)}
+              aria-label="Open menu"
+            >
+              <Menu size={19} />
+            </button>
+            <div className="crumb">
+              Workspace <span>/</span> <b>{SECTION_LABELS[active] || active}</b>
+            </div>
+          </div>
+
+          <div className="top-actions">
+            <span className="system-status">
+              <i />
+              {aiStatus?.available ? `Ollama · ${activeModel || aiStatus.model}` : 'Passive & Static Engine Ready'}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Refresh status"
+              onClick={() => {
+                refreshHealth();
+                refreshHistoryAndFindings();
+              }}
+            >
+              <Bell size={16} />
+            </button>
+            <div className="top-avatar">SA</div>
+          </div>
+        </header>
+
+        <div className="content">
+          {active === 'overview' && (
+            <OverviewView
+              target={target}
+              setTarget={setTarget}
+              authorized={authorized}
+              setAuthorized={setAuthorized}
+              includeOsint={includeOsint}
+              setIncludeOsint={setIncludeOsint}
+              busy={busy}
+              onRunScan={handleRunWebsiteScan}
+              error={error}
+              setError={setError}
+              activeScan={activeScan}
+              findings={activeScan ? findings : allFindings}
+              history={history}
+              aiStatus={aiStatus}
+              activeModel={activeModel}
+              onExplainActiveScan={handleExplainActiveScan}
+              explaining={explaining}
+              onSelectFinding={setSelectedFinding}
+              onNavigate={setActive}
+              onLoadScan={handleLoadScan}
+            />
+          )}
+
+          {active === 'website' && (
+            <WebsiteScannerView
+              target={target}
+              setTarget={setTarget}
+              authorized={authorized}
+              setAuthorized={setAuthorized}
+              includeOsint={includeOsint}
+              setIncludeOsint={setIncludeOsint}
+              busy={busy}
+              onRunScan={handleRunWebsiteScan}
+              error={error}
+              scan={activeScan}
+              onSelectFinding={setSelectedFinding}
+              onExplainScan={handleExplainActiveScan}
+              explaining={explaining}
+            />
+          )}
+
+          {active === 'software' && (
+            <SoftwareLabView
+              activeModel={activeModel}
+              ollamaUrl={ollamaUrl}
+              onScanCreated={(data) => {
+                setActiveScan(data);
+                setFindings(data.findings || []);
+                refreshHistoryAndFindings();
+              }}
+              onSelectFinding={setSelectedFinding}
+            />
+          )}
+
+          {active === 'findings' && (
+            <FindingsView
+              findings={allFindings}
+              onRefreshFindings={refreshHistoryAndFindings}
+              onUpdateStatus={handleUpdateFindingStatus}
+              onSelectFinding={setSelectedFinding}
+              loading={findingsLoading}
+            />
+          )}
+
+          {active === 'history' && (
+            <ScanHistoryView
+              history={history}
+              onLoadScan={handleLoadScan}
+              onDeleteScan={handleDeleteScan}
+              onRefresh={refreshHistoryAndFindings}
+            />
+          )}
+
+          {active === 'reports' && (
+            <ReportsView
+              activeScan={activeScan}
+              history={history}
+              onLoadScan={handleLoadScan}
+            />
+          )}
+
+          {active === 'ai' && (
+            <AiModelsView
+              aiStatus={aiStatus}
+              activeModel={activeModel}
+              setActiveModel={setActiveModel}
+              ollamaUrl={ollamaUrl}
+              onRefreshAi={() => refreshHealth(ollamaUrl)}
+            />
+          )}
+
+          {active === 'settings' && (
+            <SettingsView
+              ollamaUrl={ollamaUrl}
+              setOllamaUrl={setOllamaUrl}
+              activeModel={activeModel}
+              setActiveModel={setActiveModel}
+              includeOsintDefault={includeOsint}
+              setIncludeOsintDefault={setIncludeOsint}
+              onSave={(url) => refreshHealth(url)}
+            />
+          )}
+
+          {active === 'help' && <HelpDocsView />}
+        </div>
+
+        <footer>
+          <span>
+            HACKEND <b>2026</b> · UNIFIED WEB CHECK · VULNAI · LAB
+          </span>
+          <span>Authorized defensive assessment & local AI only</span>
+        </footer>
+      </main>
+
+      <FindingModal
+        finding={selectedFinding}
+        onClose={() => setSelectedFinding(null)}
+        onStatusChange={handleUpdateFindingStatus}
+        onFindingUpdated={handleFindingUpdated}
+        activeModel={activeModel}
+        ollamaUrl={ollamaUrl}
+      />
+    </div>
+  );
 }
-function MoreDots(){return <button className="more-dots" aria-label="More options">···</button>}
